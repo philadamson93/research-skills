@@ -212,3 +212,44 @@ class DailyCap(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBuildEndToEnd(unittest.TestCase):
+    """Whole builder on a tiny planning folder (added 12-02)."""
+
+    def _build(self, items: list[dict]) -> dict:
+        with tempfile.TemporaryDirectory() as d:
+            plan = Path(d)
+            (plan / "programs").mkdir()
+            (plan / "programs" / "alpha.md").write_text("# Alpha widgets\n")
+            (plan / "programs" / "beta.md").write_text("# Beta gadgets\n")
+            (plan / "dashboard" / "items").mkdir(parents=True)
+            (plan / "dashboard" / "hosts").mkdir()
+            for it in items:
+                (plan / "dashboard" / "items" / f"{it['id']}.json").write_text(json.dumps(it))
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            sess = {"id": "s1", "session_id": "s1", "host": "h1", "kind": "background", "name": "alpha widgets sprocket run",
+                    "intent": "alpha widgets: run the sprocket check", "live": "busy", "job_state": "working",
+                    "created_at": stamp, "updated_at": stamp, "events": []}
+            (plan / "dashboard" / "hosts" / "h1.json").write_text(json.dumps({"host": "h1", "written_at": stamp, "sessions": [sess]}))
+            out = plan / "out" / "index.html"
+            r = subprocess.run([sys.executable, str(HERE / "build_dashboard.py"), "--planning", str(plan), "--out", str(out)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+            h = out.read_text()
+            i = h.index("const D = ") + 10
+            return json.loads(h[i:h.index(";\n", i)])
+
+    def test_session_takes_its_items_program(self):
+        # Name words point at program alpha; the matched item belongs to beta. The item wins.
+        D = self._build([{"id": "sprocket", "kind": "question", "program": "beta", "title": "Sprocket?", "match": ["sprocket"]}])
+        s = D["sessions"][0]
+        self.assertEqual(s["item"], "sprocket")
+        self.assertEqual(s["program"], "beta")
+        by = {b["slug"]: b for b in D["briefs"]}
+        self.assertIn("s1", by["beta"]["sessions"])
+        self.assertNotIn("s1", by["alpha"]["sessions"])
+
+    def test_approved_true_does_not_stop_the_build(self):
+        D = self._build([{"id": "sprocket", "kind": "question", "program": "beta", "title": "Sprocket?", "approved": True}])
+        self.assertEqual([i["id"] for i in D["items"]], ["sprocket"])

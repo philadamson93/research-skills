@@ -570,12 +570,6 @@ def main() -> None:
             s["program"] = link_program(s, briefs, board_items)
             sessions.append(s)
 
-    for b in briefs.values():
-        b["sessions"] = [s["id"] for s in sessions if s["program"] == b["slug"] and s["bucket"] != "parked"]
-        b["board"] = [i for i in board_items if i["program_resolved"] == b["slug"]]
-        fresh_board = any(i["age"] is not None and i["age"] <= STALE_BOARD_DAYS for i in b["board"])
-        if b["road"] == "decided work left" and not b["sessions"] and not fresh_board:
-            b["road"] = "stalled"  # open stages on paper, nothing moving
     unowned_board = [i for i in board_items if not i["program_resolved"]]
 
     # Questions and features: one JSON file each under dashboard/items/.
@@ -594,6 +588,13 @@ def main() -> None:
             # e.g. "draft": true from a session that meant "new item, not approved yet" (no approved field already says that)
             print(f"warning: {f.name}: 'draft' should hold proposed wording, got {it['draft']!r}; ignoring it")
             it.pop("draft")
+        if "approved" in it and not isinstance(it["approved"], dict):
+            # e.g. "approved": true from a session; one such file stopped every rebuild on 12-02
+            print(f"warning: {f.name}: 'approved' should be {{\"at\": date}}, got {it['approved']!r}")
+            if it["approved"] is True:
+                it["approved"] = {"at": ""}
+            else:
+                it.pop("approved")
         it["file_updated"] = datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).isoformat()
         items.append(it)
         files[it["id"]] = f
@@ -621,6 +622,18 @@ def main() -> None:
         meta = "manager" in (s.get("name") or "").lower() or (s.get("intent") or "").strip().startswith("/manage") \
             or "dashboard" in (s.get("name") or "").lower()
         s["item"] = None if meta else attach(s, items, ids, plan)
+    # A session's program follows its item when it has one: the folder/board guess above is weaker and used to
+    # contradict the item (e.g. a LesionAgent session filed under a tumor-board program because it ran in ~/code).
+    item_program = {it["id"]: it.get("program") for it in items}
+    for s in sessions:
+        if s.get("item") and item_program.get(s["item"]) in briefs:
+            s["program"] = item_program[s["item"]]
+    for b in briefs.values():
+        b["sessions"] = [s["id"] for s in sessions if s["program"] == b["slug"] and s["bucket"] != "parked"]
+        b["board"] = [i for i in board_items if i["program_resolved"] == b["slug"]]
+        fresh_board = any(i["age"] is not None and i["age"] <= STALE_BOARD_DAYS for i in b["board"])
+        if b["road"] == "decided work left" and not b["sessions"] and not fresh_board:
+            b["road"] = "stalled"  # open stages on paper, nothing moving
     hosts_by_name = {h["host"]: h for h in hosts}
     broken = []   # one malformed item file must not take the whole page down
     for it in list(items):

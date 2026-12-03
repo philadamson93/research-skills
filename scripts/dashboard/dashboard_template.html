@@ -9,15 +9,18 @@
   --bg:#f6f7f9;--panel:#fff;--ink:#1c2230;--muted:#5d6676;--line:#e2e5ea;--chip:#eef1f5;
   --wait:#b4540a;--wait-bg:#fff4e8;--work:#1a6fd1;--work-bg:#eaf3ff;--done:#1f8a4c;--done-bg:#e9f7ef;
   --fail:#c0322b;--fail-bg:#fdecec;--park:#7a8291;--new:#7b3fe4;
+  --p0:#2563eb;--p1:#c2410c;--p2:#7c3aed;--p3:#0d9488;--p4:#a16207;--p5:#db2777;--p6:#4d7c0f;--p7:#0891b2;--p8:#9f1239;--p9:#6b7280;
 }
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
   --bg:#12151b;--panel:#1b2029;--ink:#e6e9ef;--muted:#9aa3b2;--line:#2b313c;--chip:#262c37;
   --wait:#f3a35b;--wait-bg:#33261a;--work:#6aa8ff;--work-bg:#182638;--done:#5fd08f;--done-bg:#16291f;
-  --fail:#ff7b73;--fail-bg:#351c1c;--park:#8b93a1;--new:#b48cff;}}
+  --fail:#ff7b73;--fail-bg:#351c1c;--park:#8b93a1;--new:#b48cff;
+  --p0:#6aa8ff;--p1:#fb923c;--p2:#b48cff;--p3:#2dd4bf;--p4:#facc15;--p5:#f472b6;--p6:#a3e635;--p7:#22d3ee;--p8:#fb7185;--p9:#9ca3af;}}
 :root[data-theme="dark"]{
   --bg:#12151b;--panel:#1b2029;--ink:#e6e9ef;--muted:#9aa3b2;--line:#2b313c;--chip:#262c37;
   --wait:#f3a35b;--wait-bg:#33261a;--work:#6aa8ff;--work-bg:#182638;--done:#5fd08f;--done-bg:#16291f;
-  --fail:#ff7b73;--fail-bg:#351c1c;--park:#8b93a1;--new:#b48cff;}
+  --fail:#ff7b73;--fail-bg:#351c1c;--park:#8b93a1;--new:#b48cff;
+  --p0:#6aa8ff;--p1:#fb923c;--p2:#b48cff;--p3:#2dd4bf;--p4:#facc15;--p5:#f472b6;--p6:#a3e635;--p7:#22d3ee;--p8:#fb7185;--p9:#9ca3af;}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 header{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
@@ -56,6 +59,12 @@ pre.tail{white-space:pre-wrap;font:12px ui-monospace,Menlo,monospace;background:
 .feed .t{color:var(--muted);font-size:12px;min-width:92px}
 .st-done{color:var(--done)} .st-blocked{color:var(--wait)} .st-failed{color:var(--fail)}
 .prog{border-left-color:var(--work)}
+.band{border:1px solid var(--line);border-left:5px solid var(--c,var(--park));border-radius:10px;padding:8px 10px 10px;margin:0 0 12px;background:color-mix(in srgb,var(--c,var(--park)) 5%,var(--bg))}
+.band>.bh{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin:0 0 8px}.band>.bh b{font-size:14px}
+.kind{font-size:10px;letter-spacing:.08em;color:var(--muted);text-transform:uppercase}
+.lks{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-top:6px}
+.lk{font-size:11px;border:1px solid var(--c,var(--park));color:var(--c,var(--park));border-radius:999px;padding:0 7px;text-decoration:none}
+.pc0{--c:var(--p0)}.pc1{--c:var(--p1)}.pc2{--c:var(--p2)}.pc3{--c:var(--p3)}.pc4{--c:var(--p4)}.pc5{--c:var(--p5)}.pc6{--c:var(--p6)}.pc7{--c:var(--p7)}.pc8{--c:var(--p8)}.pc9{--c:var(--p9)}
 .road{font-size:11px;font-weight:600;border-radius:10px;padding:1px 8px}
 .road.left{background:var(--work-bg);color:var(--work)} .road.end{background:var(--wait-bg);color:var(--wait)}
 .road.wait{background:var(--chip);color:var(--muted)}
@@ -131,7 +140,7 @@ nav.tabs button.on{color:var(--ink);border-bottom-color:var(--work);font-weight:
   <div id="machines" class="small" style="margin:6px 0"></div>
   <section><h2>Now and recent <span class="hint" id="nowhint"></span></h2>
     <div class="hint small muted" style="margin:-4px 0 8px">Done = handled, card goes away until something new happens on it · Snooze = hide for 1 day, 1 week or 1 month (back early on new activity) · either one also clears its questions from the Backlog · runs still running stay visible · to answer a stopped session, use <code>claude agents</code> on its machine</div>
-    <div class="grid" id="now"></div>
+    <div id="now"></div>
     <details style="margin-top:6px"><summary id="now-hidden-sum">Done and snoozed</summary><div class="grid" id="now-hidden" style="margin-top:6px"></div></details></section>
   </div>
   <div class="tab" id="tab-backlog">
@@ -322,6 +331,8 @@ function cardAct(g,act,days){const at=Date.now(),u=days?{until:at+days*DAY}:{};c
   const st=lsGet("wd:needs",{});keys.forEach(k=>{st[k]={act,at,...u,...(NEEDMETA[k]||{}),via:"now card"}});lsSet("wd:needs",st);render()}
 function cardUndo(g){const nw=lsGet("wd:now",{});const keys=(nw[g]||{}).needs||[];delete nw[g];lsSet("wd:now",nw);
   const st=lsGet("wd:needs",{});keys.forEach(k=>{if(st[k]&&st[k].via==="now card")delete st[k]});lsSet("wd:needs",st);render()}
+let PCLS={};   // program -> colour class, given to the programs that have a band on Now (first nine); everything else grey
+function progClass(p){ return (p&&PCLS[p])||"pc9"; }
 function renderNow(since, NEEDS){
   const I=D.items||[]; const byId=Object.fromEntries(I.map(i=>[i.id,i])); const G=new Map();
   const g=(key,title,page,sub)=>{ if(!G.has(key)) G.set(key,{key,title,page,sub,lines:[],last:0}); return G.get(key); };
@@ -333,8 +344,8 @@ function renderNow(since, NEEDS){
     if(!(live || (upd>since && s.bucket!=="parked"))) return;
     const it=s.item&&byId[s.item]; if(it && PK[it.id] && !(upd>PK[it.id].at)) return;
     // Housekeeping (the manager, this dashboard, machine setup) is not experiment status: one folded card at the end.
-    const hk=!it && /manager|dashboard|host-setup|tell-a-session|setup.handoff/i.test((s.name||"")+" "+(s.intent||"").slice(0,200));
-    const grp=hk?g("_hk","Housekeeping",null,"manager, dashboard and machine setup sessions"):it?g(it.id,it.title,it.page,it.status):g("s:"+s.id,s.name,null,"not tied to a question yet");
+    const hk=!it && /manager|^\s*\/manage\b|dashboard|host-setup|tell-a-session|setup.handoff/i.test((s.name||"")+" "+(s.intent||"").slice(0,200)) || /^\s*\/manage\b/.test(s.intent||"");
+    const grp=hk?g("_hk","Housekeeping",null,"manager, dashboard and machine setup sessions"):it?g(it.id,it.title,it.page,it.status):g("s:"+s.id,s.name,null,"not tied to a question yet"); if(!hk && !it) grp.prog=s.program||null;
     const res=s.result||s.parsed?.result;
     const nk=hkey(s.id+(s.needs||""));
     if(asking && !live && closed(nk)) return;   // already handled from the Backlog
@@ -368,12 +379,22 @@ function renderNow(since, NEEDS){
   const line=l=>`<div class="${l.cls==="work"?"doing":l.cls==="wait"?"q":"res"}">${l.html}</div>`;
   const acts=c=>c.dimmed?`<div class="cact small muted">${esc(c.dimmed)}, showing only what is still running <button onclick="cardUndo('${c.key}')">bring back</button></div>`
     :`<div class="cact"><button title="Handled: hide until something new happens on it" onclick="cardAct('${c.key}','done')">Done</button>${snoozeMenu("cardAct",c.key)}</div>`;
-  const cardHtml=c=>`<div class="card item" data-q="${esc((c.title+' '+(c.sub||'')).toLowerCase())}"><h3>${c.page?`<a href="${esc(c.page)}">${esc(c.title)}</a>`:esc(c.title)}</h3><div class="meta">${esc(c.sub||"")}</div>${staleOf(c)}${c.page?fuBox(c.page.replace("index.html#i=","")):""}${(()=>{ const L=c.lines.sort((a,b)=>b.t-a.t), cur=L.filter(l=>!l.old), old=L.filter(l=>l.old);
+  const kindOf=c=>{ const it=byId[c.key]; return it?`<div class="kind">${esc(it.kind||"")}</div>`:""; };
+  const linksOf=c=>{ const it=byId[c.key]; const L=(it&&it.links)||[]; if(!L.length) return "";
+    return `<div class="lks"><span class="small muted">linked to</span>${L.map(l=>{ const t=byId[l]; return `<a class="lk ${progClass(t&&t.program)}" href="index.html#i=${esc(l)}" title="${esc(t?t.title+" · "+(t.program||"no program"):"no item file")}">${esc(l)}</a>`; }).join("")}</div>`; };
+  const cardHtml=c=>`<div class="card item" data-q="${esc((c.title+' '+(c.sub||'')+' '+((byId[c.key]||{}).program||c.prog||'')).toLowerCase())}">${kindOf(c)}<h3>${c.page?`<a href="${esc(c.page)}">${esc(c.title)}</a>`:esc(c.title)}</h3><div class="meta">${esc(c.sub||"")}</div>${staleOf(c)}${c.page?fuBox(c.page.replace("index.html#i=","")):""}${(()=>{ const L=c.lines.sort((a,b)=>b.t-a.t), cur=L.filter(l=>!l.old), old=L.filter(l=>l.old);
       // Messages older than the page's own status are superseded by it: fold them away.
-      return cur.map(line).join("")+(old.length?`<details><summary class="small">${old.length} earlier message(s), older than the status above</summary>${old.map(line).join("")}</details>`:""); })()}${acts(c)}</div>`;
+      return cur.map(line).join("")+(old.length?`<details><summary class="small">${old.length} earlier message(s), older than the status above</summary>${old.map(line).join("")}</details>`:""); })()}${linksOf(c)}${acts(c)}</div>`;
   const waitN=shown.filter(c=>!c.dimmed && c.lines.some(l=>l.cls==="wait")).length;
   $("nowhint").textContent=`running now, or wrapped up / asked in the window (${$("since").selectedOptions[0].text}) · newest first · ${shown.length} effort(s)${waitN?` · ${waitN} asking you`:""}`;
-  $("now").innerHTML = (shown.map(cardHtml).join("") || '<div class="empty">nothing running or wrapped in this window</div>')
+  // One band per program (the item's program; an untied session's guessed program), newest activity first.
+  const bands=new Map(); shown.forEach(c=>{ const it=byId[c.key]; const p=(it&&it.program)||c.prog||"_none";
+    if(!bands.has(p)) bands.set(p,{p,cards:[],last:0}); const b=bands.get(p); b.cards.push(c); b.last=Math.max(b.last,c.last); });
+  const BT=Object.fromEntries((D.briefs||[]).map(b=>[b.slug,b]));
+  const BO=[...bands.values()].sort((a,b)=>(a.p==="_none")-(b.p==="_none")||b.last-a.last); PCLS={}; BO.filter(b=>b.p!=="_none").slice(0,9).forEach((b,i)=>PCLS[b.p]="pc"+i);
+  const bandHtml=b=>{ const br=BT[b.p]; const name=b.p==="_none"?"Not tied to a program":br?br.title:b.p;
+    return `<div class="band ${progClass(b.p==="_none"?null:b.p)}"><div class="bh"><b>${esc(name)}</b><span class="small muted">${b.p==="_none"?"tie these to a question or feature":esc(b.p)+(br?" · "+esc(br.road):"")} · ${b.cards.length} card(s)</span></div><div class="grid">${b.cards.map(cardHtml).join("")}</div></div>`; };
+  $("now").innerHTML = (BO.map(bandHtml).join("") || '<div class="empty">nothing running or wrapped in this window</div>')
     + (hkCard?`<div class="card"><details><summary>Housekeeping: ${hkCard.lines.length} manager, dashboard and machine-setup update(s)</summary>${hkCard.lines.sort((a,b)=>b.t-a.t).map(l=>`<div class="small" style="margin-top:4px">${l.html}</div>`).join("")}</details></div>`:"");
   $("now-hidden").innerHTML = hidden.map(({c,why})=>`<div class="card quiet"><h3>${esc(c.title)}</h3><div class="cact small muted">${esc(why)} <button onclick="cardUndo('${c.key}')">bring back</button></div></div>`).join("") || '<div class="empty small">none</div>';
   $("now-hidden-sum").textContent=`Done and snoozed (${hidden.length})`;

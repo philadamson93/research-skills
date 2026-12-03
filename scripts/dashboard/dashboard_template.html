@@ -61,9 +61,9 @@ pre.tail{white-space:pre-wrap;font:12px ui-monospace,Menlo,monospace;background:
 .prog{border-left-color:var(--work)}
 .band{border:1px solid var(--line);border-left:5px solid var(--c,var(--park));border-radius:10px;padding:8px 10px 10px;margin:0 0 12px;background:color-mix(in srgb,var(--c,var(--park)) 5%,var(--bg))}
 .band>.bh{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin:0 0 8px}.band>.bh b{font-size:14px}
-.strip{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
-.sp{display:flex;gap:6px;align-items:baseline;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--c,var(--park));border-radius:8px;padding:4px 9px;cursor:pointer;font-size:12px;color:var(--ink);text-align:left}
-.sp:hover{border-color:var(--c,var(--park))} .sp b{font-size:12.5px}
+.pstrip{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px;margin:0 0 14px}
+.sp{display:flex;flex-direction:column;gap:4px;background:var(--panel);border:1px solid var(--line);border-left:6px solid var(--c,var(--park));border-radius:10px;padding:10px 14px;cursor:pointer;font-size:14px;color:var(--ink);text-align:left}
+.sp:hover{border-color:var(--c,var(--park))} .sp b{font-size:15px;line-height:1.25}
 .n-wait{color:var(--wait);font-weight:600} .n-work{color:var(--work);font-weight:600} .n-done{color:var(--done)}
 .clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer} .clamp.open{display:block}
 .doing:not(.open) .small,.q:not(.open) .small,.res:not(.open) .small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -147,7 +147,7 @@ nav.tabs button.on{color:var(--ink);border-bottom-color:var(--work);font-weight:
   <div id="machines" class="small" style="margin:6px 0"></div>
   <section><h2>Now and recent <span class="hint" id="nowhint"></span></h2>
     <div class="hint small muted" style="margin:-4px 0 8px">Done = handled, card goes away until something new happens on it · Snooze = hide for 1 day, 1 week or 1 month (back early on new activity) · either one also clears its questions from the Backlog · runs still running stay visible · to answer a stopped session, use <code>claude agents</code> on its machine</div>
-    <div id="now-strip" class="strip"></div><div id="now"></div>
+    <div id="now-strip" class="pstrip"></div><div id="now"></div>
     <details style="margin-top:6px"><summary id="now-hidden-sum">Done and snoozed</summary><div class="grid" id="now-hidden" style="margin-top:6px"></div></details></section>
   </div>
   <div class="tab" id="tab-backlog">

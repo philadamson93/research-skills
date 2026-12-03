@@ -200,7 +200,8 @@ def bucket(s: dict, now: float) -> str:
     if s.get("job_state") == "failed" or p.get("failed"):
         return "failed"
     yours = (p.get("close_yours") or "").strip().lower()
-    asks = bool(p.get("needs_input")) or (yours and yours not in ("none", "none.", "-"))
+    # "none (optional: ...)" or "nothing; ..." is not a question for Phil: only the leading word decides.
+    asks = bool(p.get("needs_input")) or bool(yours and not re.match(r"^(none|nothing|n/?a|-)\b", yours))
     recent = now - upd < RECENT_H * 3600
     if recent and asks:
         return "asked"

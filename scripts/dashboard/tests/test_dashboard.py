@@ -261,3 +261,19 @@ class TestBuildEndToEnd(unittest.TestCase):
         needs = D["items"][0]["needs_you"]
         self.assertEqual(len(needs), 1)
         self.assertIn("has no wording", needs[0][1])
+
+
+class TestYoursLine(unittest.TestCase):
+    """A close-out 'Yours' line that starts with 'none' is not a question for Phil (12-03)."""
+
+    def _b(self, yours):
+        return b.bucket({"live": "idle", "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                         "parsed": {"close_yours": yours}}, time.time())
+
+    def test_none_with_optional_note_is_finished(self):
+        self.assertEqual(self._b("none (optional: force-push to drop the co-author line)"), "finished")
+        self.assertEqual(self._b("Nothing; all done"), "finished")
+
+    def test_real_ask_is_asked(self):
+        self.assertEqual(self._b("Your verdict on the page"), "asked")
+        self.assertEqual(self._b("Noting the cost, approve the run?"), "asked")

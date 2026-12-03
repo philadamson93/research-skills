@@ -50,6 +50,8 @@ desk to someone who knows the research cold and has never opened the repo.
   leaderboard numbers move", "that's a day of work thrown away".
 - Gloss any term I haven't already used, in five words or less, the first time it appears.
 - Keep exact names and numbers. `path/to/file.py:42` and "8,538 rows" are precision, not jargon.
+- Give clock times in Pacific time (PT, e.g. "2:25 pm PT"), converted from the UTC that logs and boxes print. Keep
+  UTC only inside files other sessions parse, such as readback status lines and logs.
 
 **Don't**
 

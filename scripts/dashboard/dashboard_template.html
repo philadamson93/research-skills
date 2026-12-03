@@ -61,6 +61,13 @@ pre.tail{white-space:pre-wrap;font:12px ui-monospace,Menlo,monospace;background:
 .prog{border-left-color:var(--work)}
 .band{border:1px solid var(--line);border-left:5px solid var(--c,var(--park));border-radius:10px;padding:8px 10px 10px;margin:0 0 12px;background:color-mix(in srgb,var(--c,var(--park)) 5%,var(--bg))}
 .band>.bh{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin:0 0 8px}.band>.bh b{font-size:14px}
+.strip{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.sp{display:flex;gap:6px;align-items:baseline;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--c,var(--park));border-radius:8px;padding:4px 9px;cursor:pointer;font-size:12px;color:var(--ink);text-align:left}
+.sp:hover{border-color:var(--c,var(--park))} .sp b{font-size:12.5px}
+.n-wait{color:var(--wait);font-weight:600} .n-work{color:var(--work);font-weight:600} .n-done{color:var(--done)}
+.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer} .clamp.open{display:block}
+.doing:not(.open) .small,.q:not(.open) .small,.res:not(.open) .small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.doing,.q,.res{cursor:pointer}
 .kind{font-size:10px;letter-spacing:.08em;color:var(--muted);text-transform:uppercase}
 .lks{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-top:6px}
 .lk{font-size:11px;border:1px solid var(--c,var(--park));color:var(--c,var(--park));border-radius:999px;padding:0 7px;text-decoration:none}
@@ -140,7 +147,7 @@ nav.tabs button.on{color:var(--ink);border-bottom-color:var(--work);font-weight:
   <div id="machines" class="small" style="margin:6px 0"></div>
   <section><h2>Now and recent <span class="hint" id="nowhint"></span></h2>
     <div class="hint small muted" style="margin:-4px 0 8px">Done = handled, card goes away until something new happens on it · Snooze = hide for 1 day, 1 week or 1 month (back early on new activity) · either one also clears its questions from the Backlog · runs still running stay visible · to answer a stopped session, use <code>claude agents</code> on its machine</div>
-    <div id="now"></div>
+    <div id="now-strip" class="strip"></div><div id="now"></div>
     <details style="margin-top:6px"><summary id="now-hidden-sum">Done and snoozed</summary><div class="grid" id="now-hidden" style="margin-top:6px"></div></details></section>
   </div>
   <div class="tab" id="tab-backlog">
@@ -376,24 +383,32 @@ function renderNow(since, NEEDS){
       if(!keep.some(l=>l.cls!=="work")){ hidden.push({c,why}); if(!keep.length) return; c.dimmed=why; } }
     shown.push(c); });
   const I2=I; const staleOf = c => { const it=I2.find(i=>i.page===c.page); return it&&(it.maybe_stale||[]).length ? `<div class="small stale">may be out of date: ${it.maybe_stale.length} file(s) it names changed after this page (newest ${ago(Math.max(...it.maybe_stale.map(x=>T(x.changed))))})</div>` : ""; };
-  const line=l=>`<div class="${l.cls==="work"?"doing":l.cls==="wait"?"q":"res"}">${l.html}</div>`;
+  const line=l=>`<div class="${l.cls==="work"?"doing":l.cls==="wait"?"q":"res"}" onclick="if(!event.target.closest('a,button,select,summary,code'))this.classList.toggle('open')">${l.html}</div>`;
   const acts=c=>c.dimmed?`<div class="cact small muted">${esc(c.dimmed)}, showing only what is still running <button onclick="cardUndo('${c.key}')">bring back</button></div>`
     :`<div class="cact"><button title="Handled: hide until something new happens on it" onclick="cardAct('${c.key}','done')">Done</button>${snoozeMenu("cardAct",c.key)}</div>`;
   const kindOf=c=>{ const it=byId[c.key]; return it?`<div class="kind">${esc(it.kind||"")}</div>`:""; };
   const linksOf=c=>{ const it=byId[c.key]; const L=(it&&it.links)||[]; if(!L.length) return "";
     return `<div class="lks"><span class="small muted">linked to</span>${L.map(l=>{ const t=byId[l]; return `<a class="lk ${progClass(t&&t.program)}" href="index.html#i=${esc(l)}" title="${esc(t?t.title+" · "+(t.program||"no program"):"no item file")}">${esc(l)}</a>`; }).join("")}</div>`; };
-  const cardHtml=c=>`<div class="card item" data-q="${esc((c.title+' '+(c.sub||'')+' '+((byId[c.key]||{}).program||c.prog||'')).toLowerCase())}">${kindOf(c)}<h3>${c.page?`<a href="${esc(c.page)}">${esc(c.title)}</a>`:esc(c.title)}</h3><div class="meta">${esc(c.sub||"")}</div>${staleOf(c)}${c.page?fuBox(c.page.replace("index.html#i=","")):""}${(()=>{ const L=c.lines.sort((a,b)=>b.t-a.t), cur=L.filter(l=>!l.old), old=L.filter(l=>l.old);
+  const cardHtml=c=>`<div class="card item" data-q="${esc((c.title+' '+(c.sub||'')+' '+((byId[c.key]||{}).program||c.prog||'')).toLowerCase())}">${kindOf(c)}<h3>${c.page?`<a href="${esc(c.page)}">${esc(c.title)}</a>`:esc(c.title)}</h3><div class="meta clamp" title="click to show all" onclick="this.classList.toggle('open')">${esc(c.sub||"")}</div>${staleOf(c)}${c.page?fuBox(c.page.replace("index.html#i=","")):""}${(()=>{ const L=c.lines.sort((a,b)=>b.t-a.t), cur=L.filter(l=>!l.old), old=L.filter(l=>l.old);
       // Messages older than the page's own status are superseded by it: fold them away.
       return cur.map(line).join("")+(old.length?`<details><summary class="small">${old.length} earlier message(s), older than the status above</summary>${old.map(line).join("")}</details>`:""); })()}${linksOf(c)}${acts(c)}</div>`;
   const waitN=shown.filter(c=>!c.dimmed && c.lines.some(l=>l.cls==="wait")).length;
   $("nowhint").textContent=`running now, or wrapped up / asked in the window (${$("since").selectedOptions[0].text}) · newest first · ${shown.length} effort(s)${waitN?` · ${waitN} asking you`:""}`;
   // One band per program (the item's program; an untied session's guessed program), newest activity first.
   const bands=new Map(); shown.forEach(c=>{ const it=byId[c.key]; const p=(it&&it.program)||c.prog||"_none";
-    if(!bands.has(p)) bands.set(p,{p,cards:[],last:0}); const b=bands.get(p); b.cards.push(c); b.last=Math.max(b.last,c.last); });
+    if(!bands.has(p)) bands.set(p,{p,cards:[],last:0,wait:0,work:0,done:0}); const b=bands.get(p); b.cards.push(c); b.last=Math.max(b.last,c.last);
+    if(!c.dimmed){ const has=k=>c.lines.some(l=>l.cls===k); c.rank=has("wait")?0:has("work")?1:2; b[["wait","work","done"][c.rank]]++; } else c.rank=3; });
+  bands.forEach(b=>b.cards.sort((x,y)=>x.rank-y.rank||y.last-x.last));
+  const cnts=b=>[b.wait?`<span class="n-wait">${b.wait} need you</span>`:"",b.work?`<span class="n-work">${b.work} running</span>`:"",b.done?`<span class="n-done">${b.done} wrapped</span>`:""].filter(Boolean).join(" · ");
+  const bid=p=>"band-"+String(p).replace(/[^a-z0-9-]/gi,"_");
   const BT=Object.fromEntries((D.briefs||[]).map(b=>[b.slug,b]));
   const BO=[...bands.values()].sort((a,b)=>(a.p==="_none")-(b.p==="_none")||b.last-a.last); PCLS={}; BO.filter(b=>b.p!=="_none").slice(0,9).forEach((b,i)=>PCLS[b.p]="pc"+i);
   const bandHtml=b=>{ const br=BT[b.p]; const name=b.p==="_none"?"Not tied to a program":br?br.title:b.p;
-    return `<div class="band ${progClass(b.p==="_none"?null:b.p)}"><div class="bh"><b>${esc(name)}</b><span class="small muted">${b.p==="_none"?"tie these to a question or feature":esc(b.p)+(br?" · "+esc(br.road):"")} · ${b.cards.length} card(s)</span></div><div class="grid">${b.cards.map(cardHtml).join("")}</div></div>`; };
+    return `<div class="band ${progClass(b.p==="_none"?null:b.p)}" id="${bid(b.p)}"><div class="bh"><b>${esc(name)}</b><span class="small">${cnts(b)}</span><span class="small muted">${b.p==="_none"?"tie these to a question or feature":esc(b.p)+(br?" · "+esc(br.road):"")}</span></div><div class="grid">${b.cards.map(cardHtml).join("")}</div></div>`; };
+  // Strip: one chip per program, the ones that need you first; click jumps to its band.
+  $("now-strip").innerHTML = BO.slice().sort((a,b)=>(b.wait>0)-(a.wait>0)||(b.work>0)-(a.work>0)||b.last-a.last).map(b=>{ const br=BT[b.p];
+    const name=b.p==="_none"?"Not tied to a program":(br?br.title.split(":")[0]:b.p);
+    return `<button class="sp ${progClass(b.p==="_none"?null:b.p)}" title="${esc(br?br.title:name)}" onclick="document.getElementById('${bid(b.p)}').scrollIntoView({behavior:'smooth',block:'start'})"><b>${esc(name)}</b><span>${cnts(b)||'<span class="muted">quiet</span>'}</span></button>`; }).join("");
   $("now").innerHTML = (BO.map(bandHtml).join("") || '<div class="empty">nothing running or wrapped in this window</div>')
     + (hkCard?`<div class="card"><details><summary>Housekeeping: ${hkCard.lines.length} manager, dashboard and machine-setup update(s)</summary>${hkCard.lines.sort((a,b)=>b.t-a.t).map(l=>`<div class="small" style="margin-top:4px">${l.html}</div>`).join("")}</details></div>`:"");
   $("now-hidden").innerHTML = hidden.map(({c,why})=>`<div class="card quiet"><h3>${esc(c.title)}</h3><div class="cact small muted">${esc(why)} <button onclick="cardUndo('${c.key}')">bring back</button></div></div>`).join("") || '<div class="empty small">none</div>';

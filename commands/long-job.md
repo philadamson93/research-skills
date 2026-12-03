@@ -44,6 +44,12 @@ Format reference: `~/code/research-skills/scripts/dashboard/README.md` (the `run
    restarting is his call unless he already said otherwise). If you queued `/vm-off`, it handles the switch-off.
    This only works while this session stays open; the dashboard's log and wandb checks cover the case where it
    exits.
+   ⚠ **Never wait on, or kill by, `pgrep -f` / `pkill -f <text>`** when that text is in your own command — the
+   wait loop's (or kill's) own `bash -c` line contains it, so it matches itself: the wait never ends, the kill
+   kills itself. Happened twice on 11-24 (a "GPUs free + `! pgrep -f vista_ct.embeddings`" loop could never fire;
+   Phil noticed the job had ended; a `pkill -f "find …"` killed its own shell). Waiting on someone else's job: take its PIDs once
+   (`nvidia-smi --query-compute-apps=pid`) and loop on `kill -0`, or wait on its log / readback status line, or
+   on `nvidia-smi --query-compute-apps` being empty alone. Name match only with `pgrep -x <process name>`.
 5. **Check it took**: after the next dashboard build (every 5 min), the run in `<P>dashboard/index.html`
    shows running with a `log: …` progress summary, not "quiet" or "possibly died".
 6. **Switch-off, only if Phil asked for it** (or the hand-off says so): queue `/vm-off` after this job

@@ -487,7 +487,15 @@ DERIVED = {"reviews", "file_updated", "sessions", "runs_status", "page", "needs_
 def derive(it: dict, now: float) -> None:
     """Fields the status page shows, computed from the item file."""
     it["page"] = "index.html#i=" + it["id"]   # opens inside index.html, where the review server saves clicks
-    needs = [[d.get("kind", "decision"), d.get("text", ""), d.get("since"), d.get("id")] for d in it.get("decisions", []) if not d.get("closed")]
+    needs = []
+    for d in it.get("decisions", []):
+        if not isinstance(d, dict):
+            continue
+        # Sessions sometimes write {"q", "a", "at"}: an answered question. Read it as text/closed, never as a blank open decision.
+        if d.get("closed") or d.get("a") or d.get("answer"):
+            continue
+        text = d.get("text") or d.get("q") or d.get("question") or f"(a decision in {it['id']}.json has no wording)"
+        needs.append([d.get("kind", "decision"), text, d.get("since") or d.get("at"), d.get("id")])
     if it.get("draft"):
         needs.append(["proposed wording", f"A session proposed new wording ({', '.join(k for k in it['draft'] if k in ('title', 'why', 'answer'))})", it["draft"].get("at")])
     for c in it.get("code", []):

@@ -253,3 +253,11 @@ class TestBuildEndToEnd(unittest.TestCase):
     def test_approved_true_does_not_stop_the_build(self):
         D = self._build([{"id": "sprocket", "kind": "question", "program": "beta", "title": "Sprocket?", "approved": True}])
         self.assertEqual([i["id"] for i in D["items"]], ["sprocket"])
+
+    def test_answered_question_decision_is_not_a_blank_open_one(self):
+        # {"q","a","at"} is an answered question; a decision with no wording at all must say so, not show blank.
+        D = self._build([{"id": "sprocket", "kind": "question", "program": "beta", "title": "Sprocket?",
+                          "decisions": [{"q": "Which arm?", "a": "arm B", "at": "2026-11-25"}, {"id": "x", "kind": "decision"}]}])
+        needs = D["items"][0]["needs_you"]
+        self.assertEqual(len(needs), 1)
+        self.assertIn("has no wording", needs[0][1])

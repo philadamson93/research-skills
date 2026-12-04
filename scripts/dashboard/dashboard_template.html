@@ -357,7 +357,7 @@ function renderNow(since, NEEDS){
     const nk=hkey(s.id+(s.needs||""));
     if(asking && !live && closed(nk)) return;   // already handled from the Backlog
     grp.last=Math.max(grp.last,upd);
-    if(live) grp.lines.push({t:upd,cls:"work",sess:s.id,html:`🔵 <b>working</b> · ${esc(s.name)} <span class="muted">· ${esc(s.host)}</span><div class="small">${esc(s.detail||"")}</div>`});
+    if(live) grp.lines.push({t:upd,cls:"work",sess:s.id,name:s.name,host:s.host,text:s.detail||"",html:`🔵 <b>working</b> · ${esc(s.name)} <span class="muted">· ${esc(s.host)}</span><div class="small">${esc(s.detail||"")}</div>`});
     else if(asking){ const ask=s.needs||s.parsed?.needs_input||s.parsed?.close_yours||res||""; NEEDMETA[nk]={item:it?it.id:null,text:ask.slice(0,300),session:s.name};
       grp.lines.push({t:upd,cls:"wait",nk,ask,sess:s.id,html:`🟠 <b>asking you</b> · ${esc(s.name)} <span class="muted">· ${esc(s.host)} · ${ago(upd)}</span><div class="small">${esc(ask)}</div>`}); }
     else grp.lines.push({t:upd,cls:"done",sess:s.id,old:!!(it&&upd<T(it.file_updated)),html:`✓ <b>wrapped</b> ${ago(upd)} · ${esc(s.name)} <span class="muted">· ${esc(s.host)}</span><div class="small">${esc(res||s.detail||"")}</div>`});
@@ -367,7 +367,7 @@ function renderNow(since, NEEDS){
     if(!(running || nt>since)) return;
     const nk=r.state==="done"?`${it.id}:result:${hkey(r.label)}`:null; if(nk && closed(nk)) return;
     const grp=g(it.id,it.title,it.page,it.status); grp.last=Math.max(grp.last,nt);
-    grp.lines.push({t:nt,cls:running?"work":"done",nk,run:running,html:`${running?"▶":RUNICON[r.state]?.split(" ")[0]||"•"} <b>run: ${esc(r.state)}</b> · ${esc(r.label)} <span class="muted">· ${esc(r.machine||"?")}${nt?" · last written "+ago(nt):""}</span>${r.summary?`<div class="small">${esc(r.summary)}</div>`:""}`});
+    grp.lines.push({t:nt,cls:running?"work":"done",nk,run:running,label:r.label,host:r.machine,state:r.state,text:r.summary||"",html:`${running?"▶":RUNICON[r.state]?.split(" ")[0]||"•"} <b>run: ${esc(r.state)}</b> · ${esc(r.label)} <span class="muted">· ${esc(r.machine||"?")}${nt?" · last written "+ago(nt):""}</span>${r.summary?`<div class="small">${esc(r.summary)}</div>`:""}`});
   }); });
   // Decisions and reads an item file asks of Phil, raised inside the window: they belong on the item's card, not a separate list.
   NEEDS.filter(n=>n.t>since && !n.hide && n.itemId && n.fromItem).forEach(n=>{ const it=byId[n.itemId];
@@ -395,6 +395,30 @@ function renderNow(since, NEEDS){
   // Each ask gets its own Done, so one handled question can go without hiding the run beside it (card Done hides both).
   const lineDone=l=>(l.nk && (l.cls==="wait"||l.cls==="handled"))?`<div class="cact" style="margin-top:2px"><button title="This one is handled: hide it, keep the rest of the card" onclick="needAct('${l.nk}','done')">Done</button></div>`:"";
   const line=l=>`<div class="${l.cls==="work"?"doing":l.cls==="wait"?"q":"res"}"${l.cls==="handled"?' style="opacity:.7"':''} onclick="if(!event.target.closest('a,button,select,summary,code'))this.classList.toggle('open')">${l.html}${lineDone(l)}</div>`;
+  // Card body, read top-down: one status line, then what needs Phil, what is running (runs, then sessions that said
+  // something), helper sessions with nothing to say folded into one line, and finished / handled lines folded away.
+  const shortM=m=>String(m||"?").replace(/^phil-/,"").replace(/-80gb/,"");
+  const shortL=x0=>{ x0=String(x0||""); let x=x0.split(/;| \(/)[0].trim(); const i=x.indexOf(":"); if(x.length>60 && i>=12) x=x.slice(0,i);
+    if(x.length<20) x=x0;   // a cut that leaves only a word or two ("Backlog") says too little: use the full name, capped
+    return x.length>70?x.slice(0,68).trim()+"…":x; };   // run names get long: keep the part before ";" / "(" / ":", at most 70 chars
+  const clampDiv=t=>t?`<div class="small clamp" title="click to show all" onclick="this.classList.toggle('open')">${esc(t)}</div>`:"";
+  const cardBody=L=>{
+    const runs=L.filter(l=>l.run), wait=L.filter(l=>l.cls==="wait"), work=L.filter(l=>l.cls==="work" && !l.run);
+    const talk=work.filter(l=>(l.text||"").trim()), quiet=work.filter(l=>!(l.text||"").trim());
+    const rest=L.filter(l=>!runs.includes(l) && !wait.includes(l) && !work.includes(l));
+    const hosts=[...new Set([...runs,...work].map(l=>shortM(l.host)))];
+    const head=[wait.length?`<b style="color:var(--wait)">${wait.length} asking you</b>`:"", runs.length?`${runs.length} run${runs.length>1?"s":""} going`:"",
+      work.length?`${work.length} session${work.length>1?"s":""} working`:"", hosts.length?`on ${hosts.map(esc).join(", ")}`:""].filter(Boolean).join(" · ");
+    const runHtml=l=>{ const m=String(l.text||"").match(/^(.*?)\s*·\s*log:\s*(.+)$/s); const txt=m?m[1]:l.text, prog=m?m[2]:"";
+      const bad=["possibly died","failed"].includes(l.state);
+      return `<div class="doing" title="${esc(l.label)}">${bad?"⚠":"▶"} <b>${esc(shortL(l.label))}</b> <span class="muted">· ${esc(shortM(l.host))}${l.state!=="running"?` · <span style="${bad?"color:var(--fail)":""}">${esc(l.state)}</span>`:""}${prog?` · ${esc(prog)}`:""} · updated ${ago(l.t)}</span>${clampDiv(txt)}</div>`; };
+    const talkHtml=l=>`<div class="doing">🔵 <b>${esc(l.name)}</b> <span class="muted">· ${esc(shortM(l.host))} · ${ago(l.t)}</span>${clampDiv(l.text)}</div>`;
+    const head2=head || (rest.length?`<span class="muted">nothing running now · ${rest.length} finished or handled</span>`:"");
+    return (head2?`<div class="small" style="margin:6px 0 2px">${head2}</div>`:"")
+      + wait.map(line).join("") + runs.map(runHtml).join("") + talk.map(talkHtml).join("")
+      + (quiet.length?`<div class="small muted" style="margin:4px 0">also working, no update yet: ${quiet.map(l=>`${esc(l.name)} (${esc(shortM(l.host))})`).join(", ")}</div>`:"")
+      + (rest.length?`<details><summary class="small">${rest.length} finished or handled</summary>${rest.map(line).join("")}</details>`:"");
+  };
   const acts=c=>c.dimmed?`<div class="cact small muted">${esc(c.dimmed)}, showing only what is still running <button onclick="cardUndo('${c.key}')">bring back</button></div>`
     :`<div class="cact"><button title="Handled: hide until something new happens on it" onclick="cardAct('${c.key}','done')">Done</button>${snoozeMenu("cardAct",c.key)}</div>`;
   const kindOf=c=>{ const it=byId[c.key]; return it?`<div class="kind">${esc(it.kind||"")}</div>`:""; };
@@ -402,7 +426,7 @@ function renderNow(since, NEEDS){
     return `<div class="lks"><span class="small muted">linked to</span>${L.map(l=>{ const t=byId[l]; return `<a class="lk ${progClass(t&&t.program)}" href="index.html#i=${esc(l)}" title="${esc(t?t.title+" · "+(t.program||"no program"):"no item file")}">${esc(l)}</a>`; }).join("")}</div>`; };
   const cardHtml=c=>`<div class="card item" data-q="${esc((c.title+' '+(c.sub||'')+' '+((byId[c.key]||{}).program||c.prog||'')).toLowerCase())}">${kindOf(c)}<h3>${c.page?`<a href="${esc(c.page)}">${esc(c.title)}</a>`:esc(c.title)}</h3><div class="meta clamp" title="click to show all" onclick="this.classList.toggle('open')">${esc(c.sub||"")}</div>${staleOf(c)}${c.page?fuBox(c.page.replace("index.html#i=","")):""}${(()=>{ const L=c.lines.sort((a,b)=>b.t-a.t), cur=L.filter(l=>!l.old), old=L.filter(l=>l.old);
       // Messages older than the page's own status are superseded by it: fold them away.
-      return cur.map(line).join("")+(old.length?`<details><summary class="small">${old.length} earlier message(s), older than the status above</summary>${old.map(line).join("")}</details>`:""); })()}${linksOf(c)}${acts(c)}</div>`;
+      return cardBody(cur)+(old.length?`<details><summary class="small">${old.length} earlier message(s), older than the status above</summary>${old.map(line).join("")}</details>`:""); })()}${linksOf(c)}${acts(c)}</div>`;
   const waitN=shown.filter(c=>!c.dimmed && c.lines.some(l=>l.cls==="wait")).length;
   $("nowhint").textContent=`running now, or wrapped up / asked in the window (${$("since").selectedOptions[0].text}) · newest first · ${shown.length} effort(s)${waitN?` · ${waitN} asking you`:""}`;
   // One band per program (the item's program; an untied session's guessed program), newest activity first.

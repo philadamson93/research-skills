@@ -77,6 +77,7 @@ For each file, evaluate against the following PHI categories. **In medical-data 
 9. **Image files** — PNG/JPEG/PDF that could be screenshots of EHR, DICOM viewers, scanned reports, or rendered radiology images. Flag any image file whose source isn't obviously aggregate (e.g., a matplotlib bar chart of finding-frequencies is fine; a DICOM screenshot is not).
 10. **Small cell counts with quasi-identifiers** — n < 5 with two or more quasi-identifiers (age + diagnosis + date, ZIP + procedure + sex). The HIPAA Safe Harbor de-identification standard takes this seriously.
 11. **Credentials / API keys** — service account JSON, BQ credentials, OAuth tokens, OpenAI/Anthropic keys. Always flag.
+12. **Identifiers hidden inside code** — categories 1–8 apply to every comment, docstring, string literal, LLM prompt or few-shot example, test fixture, log/print message, default argument and commit message, not only to docs and data files. The easiest one to skim past is an identifier inside a **file path, bucket object name or filename**: per-patient files are often named by the id (`<MRN>.zip`, `<person_id>.json`, `<accession>/`), so a literal path like `gs://bucket/staging/<8-digit number>.zip` is a patient identifier. Check what the code around it does with the name (e.g. strips `.zip` and stores it as `mrn`). Real example: a shell access check naming one patient's zip by MRN reached GitHub on two branches and stayed there for weeks (caught in an audit, 2026-12-07).
 
 ### Safe by design — do NOT flag
 
@@ -84,8 +85,8 @@ For each file, evaluate against the following PHI categories. **In medical-data 
 - **Schema descriptions** — column names, SQL projections, regex patterns, `BASE_TEMPLATE_VARS` content.
 - **SQL templates without literal patient values** — `WHERE person_id = ?` placeholders are fine; `WHERE person_id = <literal>` is not.
 - **Vendor/protocol-level free-text** — Siemens reconstruction kernels (`B45f`, `I70f`, `B31s`), study protocol names (`CT Chest Abdomen and Pelvis with Contrast`), DICOM modality codes (`CT`, `MR`, `PT`), OMOP vocabulary values (`CHEST`, `ABDOMEN`, `CHEST ABDOMEN PE`).
-- **Workflow / config metadata** — commit SHAs, branch names, OMOP release labels, dataset names (`vista_bench_v1_3`, `som-nero-plevriti-deidbdf`), file paths, vista-ct version pins, today's date.
-- **Code, regex, configuration files**, plot images of aggregate distributions.
+- **Workflow / config metadata** — commit SHAs, branch names, OMOP release labels, dataset names (`vista_bench_v1_3`, `som-nero-plevriti-deidbdf`), file paths whose names carry no per-patient id (see #12), vista-ct version pins, today's date.
+- **Code logic, regex, configuration structure**, plot images of aggregate distributions — but the literals inside code are not exempt (see #12).
 
 ### When in doubt → FLAG
 

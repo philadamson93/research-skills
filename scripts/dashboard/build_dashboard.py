@@ -604,7 +604,19 @@ def main() -> None:
                 it["approved"] = {"at": ""}
             else:
                 it.pop("approved")
-        it["file_updated"] = datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).isoformat()
+        for r in it.get("runs", []) if isinstance(it.get("runs"), list) else []:
+            # /long-job says "the mount log path", so sessions write watch as one string; a string here hid
+            # 6 items on 12-07 (list + str). Runs written with "name" instead of "label" hid 2 more (KeyError).
+            if isinstance(r, dict) and isinstance(r.get("watch"), str):
+                r["watch"] = [r["watch"]]
+            if isinstance(r, dict) and not r.get("label"):
+                r["label"] = r.get("name") or r.get("job") or "run"
+        for field, key in (("findings", "text"), ("decisions", "text"), ("checklist", "step"), ("code", "what")):
+            if isinstance(it.get(field), str) and it[field].strip():  # a whole field written as one string
+                it[field] = [it[field]]
+            if isinstance(it.get(field), list):  # plain-string entries: the page code expects one dict per entry
+                it[field] = [{key: x} if isinstance(x, str) else x for x in it[field]]
+        it["file_updated"] =datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).isoformat()
         items.append(it)
         files[it["id"]] = f
     live_site = out.parent.resolve() == (plan / "dashboard").resolve()
@@ -725,8 +737,11 @@ def main() -> None:
     for it in items:
         view = dict(it, runs=[{**r, "state_label": r["state"]} for r in it["runs_status"]])
         ss = [by_sid[i] for i in it["sessions"] if by_sid[i]["bucket"] != "parked"]
-        item_html[it["id"]] = pages.item_body(view, by_id, ss, gen)
-        pages.write_atomic(out.parent / (it["id"] + ".html"), pages.item_page(view, by_id, ss, acts["comments"].get(it["id"], {}), ml, gen))
+        try:  # one item whose fields don't fit the page code must not stop every other page
+            item_html[it["id"]] = pages.item_body(view, by_id, ss, gen)
+            pages.write_atomic(out.parent / (it["id"] + ".html"), pages.item_page(view, by_id, ss, acts["comments"].get(it["id"], {}), ml, gen))
+        except (AttributeError, TypeError, KeyError, ValueError) as e:
+            print(f"warning: no page for item {it['id']}: {type(e).__name__}: {e}")
     methods = sorted({m for it in items for m in it.get("methods", [])})
     for m in methods:
         pages.write_atomic(out.parent / f"method-{m}.html", pages.method_page(m, [it for it in items if m in it.get("methods", [])], ml, gen))

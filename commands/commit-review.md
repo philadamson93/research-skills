@@ -1,8 +1,47 @@
 ---
-description: Commit workflow for this project's repos — runs an appropriateness review over uncommitted changes (to catch private conversations / third-party speculation / working-group deliberations that leaked into docs) before committing per project conventions (no AI attribution, single-line thematic) and pushing. TRIGGER when about to run `git commit`, when the user says "commit this" or "land this" or "commit and push," when `/wrapup`'s opt-in commit gate selects a commit (a milestone close — *not* every session end), or any time uncommitted work is being landed. ALWAYS invoke this rather than running `git commit` inline — the inline shortcut is the anti-pattern this skill exists to fix. SKIP only if the user explicitly says "skip the review."
+description: Commit workflow for this project's repos — runs a code review (fresh Claude `code-reviewer` agent on every code change for bugs and research correctness, plus a Codex spot check on a random 1 in 4) and an appropriateness review over uncommitted changes (to catch private conversations / third-party speculation / working-group deliberations that leaked into docs) before committing per project conventions (no AI attribution, single-line thematic) and pushing. TRIGGER when about to run `git commit`, when the user says "commit this" or "land this" or "commit and push," when `/wrapup`'s opt-in commit gate selects a commit (a milestone close — *not* every session end), or any time uncommitted work is being landed. ALWAYS invoke this rather than running `git commit` inline — the inline shortcut is the anti-pattern this skill exists to fix. SKIP only if the user explicitly says "skip the review."
 ---
 
-Review all uncommitted changes for content that may be more appropriate as private notes than public commits. Surface concerns BEFORE committing — do not self-redact silently.
+Two reviews run before every commit: a code review of anything that touches code (Step 0), then an appropriateness review of everything (Step 1). Surface concerns BEFORE committing — do not self-redact silently.
+
+## Step 0 — Code review (every commit that touches code)
+
+Runs on any change to code, SQL, configs that steer a run, or tests — however small. Skill and
+agent prompt files (`commands/*.md`, `agents/*.md` in research-skills) count as code: they are the
+instructions every session runs. Skip only when the change is docs-only (other `.md`, `.html`,
+comments) or pure formatting, and say which in one line. `args: "skip-code-review"` from Phil also
+skips it. A skipped review still gets its log line (item 4).
+
+1. **Claude review, always.** `Agent` tool, `subagent_type: "code-reviewer"`, foreground. Give it the
+   repo path, and the spec path if the work had one. (If the Agent tool doesn't list it, give the
+   body of `~/code/research-skills/agents/code-reviewer.md` to a `general-purpose` subagent.)
+2. **Codex spot check, 1 in 4.** Roll once: `echo $((RANDOM % 4))`. On `0`, also run Codex with the
+   same brief, as one line with the repo's absolute path in `REPO` (no `cd` in front):
+
+   ```bash
+   REPO=/abs/path/to/repo; OUT=/tmp/codex-review-$(basename $REPO)-$(date -u +%Y%m%dT%H%M%S).txt; { echo "Repo: $REPO"; sed '1,/^---$/{/^---$/!d};1,/^---$/d' ~/code/research-skills/agents/code-reviewer.md; } | codex exec -C "$REPO" -s read-only -o "$OUT" -; echo "codex output: $OUT"
+   ```
+
+   If `command -v codex` finds nothing, this machine just hasn't been set up yet: log
+   `not-installed`, carry on, and tell Phil once in the commit report, giving the one-line setup
+   from the README (*Once per machine*). Don't install it yourself.
+   (`codex review --uncommitted` can't take a custom brief, so use `codex exec`.) Read the file the
+   command printed, never a glob of `/tmp/codex-review-*`, and never the exit code. If Codex fails or is logged out, say so, log it, and carry on with the
+   Claude review — don't retry around it. Codex for Education has the same PHI posture as Claude,
+   so this runs in medical-data repos too (Phil, 2026-12-08). Phil may also ask for Codex on a
+   specific commit; that counts as a draw of `0`.
+3. **Classify each finding** the way `/review-implementation` does: *agree* (you opened the cited
+   line and it's real) → fix it now and re-run the reviewer that raised it; *disagree* (you have
+   stronger evidence) → write down why. A finding that would change results, or asks for a fallback
+   vs raise decision, goes to Phil via `AskUserQuestion` before committing.
+4. **Log one line**, always, to
+   `/mnt/su-vista-uscentral1/chaudhari_lab/phil/planning/research-skills/reviews/code-review-log.tsv`
+   (tab-separated; create with a header if missing):
+   `utc_time  host  repo  branch  files_changed  claude_verdict  codex_roll  codex_verdict  fixed  disagreed`
+   (`claude_verdict` = `CLEAN`, `FINDINGS`, `skipped-docs` or `skipped-phil`; `codex_verdict` =
+   `CLEAN`, `FINDINGS`, `not-drawn`, `not-installed`, `failed` or `skipped`). No PHI: counts and
+   paths only. This log is how Phil sees that reviews actually happen.
+5. In the commit report, say in one line what the reviews found and what was fixed.
 
 ## Step 1 — Appropriateness review
 
@@ -26,6 +65,8 @@ Use `git status`, `git diff`, and Grep to cover scope. Read untracked files full
 ## Step 2 — Surface flags, pause
 
 If anything was flagged, list each (file + line + reason + suggested disposition) and wait for user decision. The user picks redact / keep / rewrite.
+
+If a redact or rewrite changes a file Step 0 counts as code, re-run the Claude code review on it before committing and add a second log line.
 
 If nothing was flagged, proceed to commit.
 

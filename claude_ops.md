@@ -24,8 +24,8 @@ the line `Reference: docs/claude_ops.md`.
 5. **Check.** Run the *Done when* checks, then `/review-implementation <spec>` (it runs the
    `evaluator` agent and saves the verdict). Tick the deliverables. Make the what-changed
    explainer with `/explain-plan <spec>`.
-6. **Commit and land.** `/commit-review` (which runs `/phi-vet` where it applies), then `/land`
-   for branch work.
+6. **Commit and land.** `/commit-review` (which reviews the code, and runs `/phi-vet` where it
+   applies), then `/land` for branch work.
 7. **Close out.** Print the close-out block after each chunk; `/wrapup` at session end.
 
 Details for each step are in the sections below.
@@ -188,6 +188,12 @@ Older plan docs in the long format stay as they are. Finish them on their own te
   new, and extend an existing utility rather than building a second version alongside it.
 - Write the simplest thing that works. No abstraction or feature nobody asked for yet.
 - Put new files in a named directory decided in the spec's *Deliverables*, not the repo root.
+- **Every code commit is reviewed, and any one may also be read by Codex.** `/commit-review` has a
+  fresh Claude reviewer read each code diff for bugs and research correctness (leakage, wrong split
+  or cohort, wrong label or metric, silent fallbacks), and on a random 1 in 4 commits Codex, a
+  different model, reads the same diff cold with the same brief. You won't know which commits are
+  drawn. Write every change as if a skeptical outside reviewer will read it, because one might.
+  The brief is `agents/code-reviewer.md` in research-skills.
 
 ---
 
@@ -392,12 +398,19 @@ invoke it, so the short version:
 - `/explain-plan <spec>` — the what-changed explainer, after the build.
 - `/review-tests <spec>` — test coverage of uncommitted code, when the change adds new behavior
   worth protecting against regressions.
-- `/commit-review` — the commit path. Use this instead of running `git commit` yourself.
+- `/commit-review` — the commit path. Use this instead of running `git commit` yourself. It runs
+  the `code-reviewer` agent on every commit that touches code, plus a Codex spot check on 1 in 4,
+  and logs each review to `planning/research-skills/reviews/code-review-log.tsv` on the mount.
+  Codex for Education has the same PHI posture as Claude, so Codex is fine in medical-data repos
+  (your ruling, 2026-12-08).
 - `/phi-vet` — the PHI review. `/commit-review` calls it automatically in repos touching BigQuery,
   OMOP, NeuralFrame, DICOM, EHR, WSI, the pathology bucket, or vista_bench. Never quietly
   substitute an inline scan.
 
-Skip all of these for trivial changes: one-file fixes, doc tweaks, formatting.
+Skip the spec-based reviews (`/review-implementation`, `/review-tests`) for trivial changes:
+one-file fixes, doc tweaks, formatting. The code review inside `/commit-review` is never skipped
+for a code change, however small (skill and agent prompt files count as code); only docs-only and
+formatting-only commits skip it.
 
 Subagents may run code here, under the same PHI rules as the main session. GPU work still goes to
 the machines that have GPUs.

@@ -315,3 +315,20 @@ class SharedReadbackAsks(unittest.TestCase):
                                        {"q": "C", "state": "decided 12-07: yes"}]}
         b.derive(it, time.time())
         self.assertEqual([n[1] for n in it["needs_you"]], ["B"])
+
+
+class GpuQueues(unittest.TestCase):
+    def test_shows_waiting_and_running_entries_and_ones_that_ended_today(self):
+        plan = Path(tempfile.mkdtemp())
+        (plan / "gpuq" / "box").mkdir(parents=True)
+        now = time.time()
+        iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+        entries = [{"id": "a", "state": "running"}, {"id": "b", "state": "queued"},
+                   {"id": "c", "state": "done", "ended_at": iso(now - 3600)},
+                   {"id": "d", "state": "failed", "ended_at": iso(now - 3 * 86400)}]
+        (plan / "gpuq" / "box" / "status.json").write_text(json.dumps(
+            {"host": "box", "heartbeat": iso(now - 120), "gpus": {"0": 0}, "entries": entries}))
+        (q,) = b.load_gpu_queues(plan, now)
+        self.assertEqual([e["id"] for e in q["entries"]], ["a", "b", "c"])
+        self.assertEqual((q["host"], q["heartbeat_age_min"]), ("box", 2))
+        self.assertEqual(b.load_gpu_queues(Path(tempfile.mkdtemp()), now), [])

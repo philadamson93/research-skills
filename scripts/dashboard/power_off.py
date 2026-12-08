@@ -6,7 +6,8 @@
 
 Waiting: polls every 5 minutes until the job is gone, then until nothing else is busy on the box (no busy Claude
 session other than ones that are only idle, no other long job of this user), up to --max-wait-h more hours; if the
-box never goes quiet it does NOT switch off, and says so on the dashboard. A guest shutdown stops a GCE VM
+box never goes quiet it does NOT switch off, and says so on the dashboard. Entries left in the box's GPU queue
+(gpuq) count as busy too. A guest shutdown stops a GCE VM
 (compute billing ends; disks stay). Never runs on shared boxes (weill). On phil-sllm-01 (the dashboard builder and
 review server) it needs --builder-ok.
 """
@@ -66,9 +67,34 @@ def job_alive(pattern: str) -> bool:
                for ln in out.splitlines() if ln.strip())
 
 
+GPUQ_ROOT = Path(os.environ.get("GPUQ_ROOT", "/mnt/su-vista-uscentral1/chaudhari_lab/phil/planning/gpuq"))
+GPUQ_ENDED = ("done", "failed", "cancelled", "dropped", "released")
+
+
+def gpu_queue_busy(host: str | None = None) -> str | None:
+    """Entries still in this box's GPU queue (gpuq; spec planning/research-skills/gpu-experiment-queue.md), or None.
+    Any entry not yet ended counts (queued, blocked, held, running, reserved), as do requests not yet applied."""
+    q = GPUQ_ROOT / (host or socket.gethostname())
+    states: dict[str, int] = {}
+    for f in (q / "entries").glob("*.json"):
+        try:
+            s = json.loads(f.read_text()).get("state", "?")
+        except (OSError, ValueError):
+            continue
+        if s not in GPUQ_ENDED:
+            states[s] = states.get(s, 0) + 1
+    pending = len(list((q / "requests").glob("*.json")))
+    if pending:
+        states["not yet applied"] = pending
+    return ("GPU queue: " + ", ".join(f"{n} {s}" for s, n in sorted(states.items()))) if states else None
+
+
 def still_busy(ignore: str | None) -> list[str]:
-    """What else is running here: busy Claude sessions (not this one's caller if it is idle) and long jobs."""
+    """What else is running here: busy Claude sessions (not this one's caller if it is idle), long jobs, and
+    entries in this box's GPU queue."""
     why = []
+    if (gq := gpu_queue_busy()):
+        why.append(gq)
     agents = snap.live_agents() or {}
     me = os.environ.get("CLAUDE_CODE_SESSION_ID")   # the session calling /vm-off or /long-job is busy by definition
     busy = [a.get("name") or sid[:8] for sid, a in agents.items() if a.get("status") == "busy" and sid != me]

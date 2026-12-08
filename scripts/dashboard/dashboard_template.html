@@ -145,6 +145,7 @@ nav.tabs button.on{color:var(--ink);border-bottom-color:var(--work);font-weight:
   </div>
   <div class="tab" id="tab-now">
   <div id="machines" class="small" style="margin:6px 0"></div>
+  <div id="gpuq" class="small" style="margin:6px 0"></div>
   <section><h2>Now and recent <span class="hint" id="nowhint"></span></h2>
     <div class="hint small muted" style="margin:-4px 0 8px">Done = handled, card goes away until something new happens on it · Snooze = hide for 1 day, 1 week or 1 month (back early on new activity) · either one also clears its questions from the Backlog · runs still running stay visible · to answer a stopped session, use <code>claude agents</code> on its machine</div>
     <div id="now-strip" class="pstrip"></div><div id="now"></div>
@@ -317,6 +318,20 @@ function renderMachines(){
   const silent = [...new Set((D.items||[]).flatMap(i=>(i.runs_status||[]).map(r=>r.machine)).filter(x=>x && !known.has(x)))];
   $("machines").innerHTML = `<b>Machines:</b> ${rep.join("")}${pw.map(h=>` <span class="chip" style="opacity:.6">${esc(h.host)} · switched off ${ago(T(h.powered_off.at))}: ${esc(h.powered_off.reason)}</span>`).join("")}${off.map(h=>` <span class="chip" style="opacity:.6">${esc(h.host)} · not reporting for ${ago(T(h.written_at)).replace(" ago","")}, nothing was running: probably switched off</span>`).join("")}${down.map(h=>` <span class="chip" style="opacity:.6">${esc(h.host)} · stood down, nothing running · restart: <code>${esc(h.stood_down.restart)}</code></span>`).join("")}${silent.length?` <span class="muted">· not reporting (runs judged from the mount only): ${silent.map(esc).join(", ")}</span>`:''}`;
 }
+function renderGpuq(){   // GPU queue per box (gpuq): order = arrival order unless Phil moved an entry up
+  const Q = D.gpu_queues||[];
+  if(!Q.length){ $("gpuq").innerHTML=""; return; }
+  const col = {running:"var(--work)",reserved:"var(--work)",failed:"var(--fail)",held:"var(--fail)",blocked:"var(--fail)"};
+  const pt = s => s ? new Date(T(s)).toLocaleString([], {month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",timeZone:"America/Los_Angeles"}) : "";
+  $("gpuq").innerHTML = Q.map(q=>{ const late = q.heartbeat_age_min==null || q.heartbeat_age_min>5;
+    const rows = q.entries.map(e=>{ const a=(e.attempts||[]).slice(-1)[0]||{};
+      const gp = (e.gpus_held&&e.gpus_held.length)?e.gpus_held.join(","):(e.gpus.list?e.gpus.list.join(","):e.gpus.count+" any");
+      return `<tr><td style="color:${col[e.state]||'inherit'}"><b>${esc(e.state)}</b></td><td>${esc(e.label)}<div class="muted">${esc(e.id)}</div></td><td>GPU ${esc(gp)}</td><td>${esc(e.owner)}</td>`+
+        `<td>${a.sha?esc(a.sha.slice(0,7)):''}${a.start?' · '+pt(a.start):''}${a.end?' → '+pt(a.end)+' exit '+esc(a.exit):''}</td>`+
+        `<td>${e.approval==="chat"?'chat approval':esc((e.approval||'').split('/').pop())}</td><td class="muted">${esc(e.reason||'')}${a.log?` · <span title="${esc(a.log)}">log</span>`:''}</td></tr>`; }).join("");
+    return `<details ${q.entries.some(e=>!["done","cancelled","dropped","released"].includes(e.state))?'open':''}><summary><b>GPU queue · ${esc(q.host)}</b> · ${q.entries.filter(e=>e.state==="running"||e.state==="reserved").length} running · ${q.entries.filter(e=>["queued","blocked","held"].includes(e.state)).length} waiting <span class="${late?'stale':'muted'}">· scheduler ${q.heartbeat?ago(T(q.heartbeat)):'never seen'}${late?' — not running?':''}</span></summary>`+
+      `<div class="wrap"><table class="qt">${rows||'<tr><td class="muted">empty</td></tr>'}</table></div></details>`; }).join("");
+}
 const DASH_DIR="/mnt/su-vista-uscentral1/chaudhari_lab/phil/planning/dashboard";
 // Follow up: reuse a live, recent session if there is one; otherwise start fresh from the written record.
 function followUp(it, sessions){
@@ -453,6 +468,7 @@ function renderNow(since, NEEDS){
 function tabCount(t,n,hot){ const e=$("tc-"+t); if(e){ e.textContent=n; e.className="tc"+(hot?" hot":""); } }
 function renderItems(since){
   renderMachines();
+  renderGpuq();
   const I = D.items||[]; const sById = Object.fromEntries(S.map(s=>[s.id,s]));
   const href = p => p ? `href="${esc(p)}"` : "";
   const lastChange = it => Math.max(T(it.file_updated), ...it.sessions.map(id=>T((sById[id]||{}).updated_at)));

@@ -426,6 +426,27 @@ def attach(s: dict, items: list, ids: set, plan: Path) -> str | None:
     return winners[0] if len(winners) == 1 else None   # a tie means we can't tell: leave it unattached
 
 
+GPUQ_ENDED = ("done", "failed", "cancelled", "dropped", "released")
+GPUQ_SHOW_ENDED_H = 24   # ended queue entries stay in view this long
+
+
+def load_gpu_queues(plan: Path, now: float) -> list[dict]:
+    """Each box's GPU queue (gpuq; spec planning/research-skills/gpu-experiment-queue.md) from the status.json its
+    scheduler rewrites every tick: entries still waiting or running, plus ones that ended in the last day."""
+    out = []
+    for f in sorted((plan / "gpuq").glob("*/status.json")):
+        try:
+            st = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        keep = [e for e in st.get("entries", []) if e.get("state") not in GPUQ_ENDED
+                or now - (epoch(e.get("ended_at")) or 0) < GPUQ_SHOW_ENDED_H * 3600]
+        out.append({"host": st.get("host", f.parent.name), "heartbeat": st.get("heartbeat"),
+                    "heartbeat_age_min": round((now - epoch(st["heartbeat"])) / 60) if epoch(st.get("heartbeat")) else None,
+                    "gpus": st.get("gpus", {}), "entries": keep})
+    return out
+
+
 def load_phil_actions(plan: Path) -> dict:
     """Phil's clicks and comments, as saved by the review server (planning/review_answers/<email>.json)."""
     merged = {"approve": {}, "accept_draft": {}, "comments": {}, "needs": {}, "problems": {}, "parked": {}, "now_cards": {}, "review": {}, "saved_at": None}
@@ -760,6 +781,7 @@ def main() -> None:
         "drafts": drafts, "methods": methods, "item_html": item_html,
         "reviews": reviews, "review_answers": acts["review"],
         "item_comments": acts["comments"], "item_css": pages.scoped_css(pages.CSS), "item_js": pages.JS,
+        "gpu_queues": load_gpu_queues(plan, now),
     }
     ml = (Path(__file__).with_name("mount_links.js")).read_text()
     page = TEMPLATE.replace("__DATA__", json.dumps(data).replace("</", "<\\/")).replace("/*__MOUNT_LINKS__*/", ml)

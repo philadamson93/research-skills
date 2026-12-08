@@ -620,7 +620,7 @@ function rvShow(){
   rvBar(); const f=$("rframe"); if(f.dataset.id!==id){ f.src=e.file; f.dataset.id=id; }
   return true;
 }
-// Grill pages (grill_page.py) have answer controls; they post "Qn: answer" lines for every answer that differs from
+// Grill pages (grill_page.py) have answer controls; they post "Qn: answer" lines (per-edit review pages also post "E1.4: comment" lines) for every answer that differs from
 // the recommendation. Those replace the Q-lines in the comment box (other text Phil typed stays); nothing is saved
 // until Approve / Needs changes. On load the page is sent the saved comment so its choices come back.
 window.addEventListener("message", ev=>{ const f=$("rframe"); if(!f || ev.source!==f.contentWindow || !ev.data) return;
@@ -628,8 +628,8 @@ window.addEventListener("message", ev=>{ const f=$("rframe"); if(!f || ev.source
   if(ev.data.wd==="grill-ready"){ f.contentWindow.postMessage({wd:"grill-restore", comment:($("rvc")||{}).value||(rvAns()[id]||{}).comment||""}, "*"); return; }
   if(ev.data.wd!=="grill-answer" || !Array.isArray(ev.data.lines)) return;
   const c=$("rvc"); if(!c) return;
-  const keep=c.value.split("\n").filter(l=>!/^Q\d+:/.test(l)).join("\n").trim();
-  const ls=ev.data.lines.map(String).filter(l=>/^Q\d+:/.test(l));
+  const keep=c.value.split("\n").filter(l=>!/^(Q\d+|E\d+(\.\d+)?[a-z]?):/.test(l)).join("\n").trim();
+  const ls=ev.data.lines.map(String).filter(l=>/^(Q\d+|E\d+(\.\d+)?[a-z]?):/.test(l));
   c.value=[ls.join("\n"), keep].filter(Boolean).join("\n\n");
 });
 if(SERVED_RV){ rvPoll(); setInterval(()=>{ if(document.visibilityState==="visible"||window.Notification?.permission==="granted") rvPoll(); }, 10000); }

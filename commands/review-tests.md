@@ -16,7 +16,7 @@ Args: `/review-tests <path> [<output-path>] [--reviewer claude|codex]`.
 
 - **path** — the spec or older plan. Read *Done when* / *Decided* from a spec, or *Verification* /
   resolved Open Questions from an older plan: those are the behaviors tests should pin.
-- **Reviewer** — default is a fresh Claude Code subagent. Codex CLI is broken as of 2026-10; use
+- **Reviewer** — default is a fresh Claude Code subagent. Codex works again (checked 2026-12-08); use
   it only when Phil names it, with the same flags and gotchas as `/review-implementation`.
 - **Diff baseline** — merge-base with `main` plus uncommitted changes. Empty: stop. Only docs or
   only tests changed: ask whether it's worth it.

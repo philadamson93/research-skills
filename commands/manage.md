@@ -335,8 +335,8 @@ send `/explain-plan` or `/review-plan` to an unbuilt spec, and never push a sess
 mode or `Reviewed: Yes`. The interview is the approval; there is no pre-build review left to owe.
 
 **An older long-format plan** advances on its own terms: build what *Files to Modify* lists,
-check against *Verification*, follow its *Landing & cleanup*. Its review step is the evaluator now,
-since Codex is down.
+check against *Verification*, follow its *Landing & cleanup*. Its review step is the evaluator
+(Codex only if Phil asks).
 
 **"Tests green" is not something you can see**, and the rows avoid needing it. An evaluator reply
 is: it begins with the bare word `PASS` or `NEEDS_WORK`. Report a `NEEDS_WORK` in the digest and

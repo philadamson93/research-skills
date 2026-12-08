@@ -29,7 +29,7 @@ Args: `/review-implementation <path> [<output-path>] [--reviewer evaluator|codex
   `AskUserQuestion` using `/read-plan`'s detection logic.
 - **Format** — a spec has *Done when* and *Deliverables*. An older plan has *Verification* and
   *Files to Modify*; treat those as its Done-when checks and its deliverables. Don't convert it.
-- **Reviewer** — default is the `evaluator` agent. Codex CLI is broken as of 2026-10; use it only
+- **Reviewer** — default is the `evaluator` agent. Codex works again (checked 2026-12-08); use it only
   when Phil names it.
 - **Diff baseline** — the merge-base with `main` plus uncommitted changes, so work already
   committed on a branch is in scope. If both are empty, stop: nothing to review.

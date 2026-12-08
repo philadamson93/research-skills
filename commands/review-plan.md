@@ -26,7 +26,7 @@ Args: `/review-plan <path> [<output-path>] [--reviewer claude|codex]`.
 - **path** — required. If missing, ask via `AskUserQuestion` using `/read-plan`'s detection logic.
 - **Format** — a doc with *Done when* and *Deliverables* is a **spec**. One with *Files to Modify*
   and *Verification* is an **older plan**. The checks differ (Phase 2).
-- **Reviewer** — default is a fresh Claude Code subagent. Codex CLI is broken as of 2026-10; use
+- **Reviewer** — default is a fresh Claude Code subagent. Codex works again (checked 2026-12-08); use
   it only when Phil names it (`--reviewer codex`), and check `command -v codex` first.
 - **output-path** — default is a `reviews/` directory beside the plan on the mount:
   `/mnt/su-vista-uscentral1/chaudhari_lab/phil/planning/<repo>/reviews/`. For a plan still in a

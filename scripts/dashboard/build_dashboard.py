@@ -308,6 +308,12 @@ def wandb_state(ref: str) -> dict | None:
         return None
 
 
+OWN_FINAL = {"done": "done", "finished": "done", "cancelled": "cancelled", "canceled": "cancelled",
+             "failed": "failed", "superseded": "cancelled", "dropped": "cancelled"}
+# A decision whose state starts with one of these words was settled, even without a "closed" field.
+CLOSED_DECISION = re.compile(r"(?i)^\s*(approved|decided|closed|done|answered|dropped|rejected|declined|resolved|superseded)\b")
+
+
 def run_status(run: dict, plan: Path, now: float, hosts_by_name: dict) -> dict:
     """Judge a run by its readback's status line; 'possibly died' only if quiet AND its job is gone."""
     rb = run.get("readback")
@@ -342,6 +348,16 @@ def run_status(run: dict, plan: Path, now: float, hosts_by_name: dict) -> dict:
                 state = "running, job alive" if any(job in c for c in cmds) else "possibly died"
     else:
         state = {"waiting on phil": "waiting on Phil", "done": "done", "failed": "failed"}[st]
+    # Several runs often share one readback, whose status line speaks for the whole item. A run whose own entry
+    # records that it finished (state "done 4:29 PM ...", "cancelled", "failed") keeps that, so a finished run
+    # never re-raises the item's question as its own.
+    own = str(run.get("state") or "").strip()
+    own_word = own.split()[0].lower().rstrip(":,;.") if own else ""
+    if own_word in OWN_FINAL:
+        state, summary = OWN_FINAL[own_word], own
+        return {**run, "state": state, "summary": summary,
+                "newest": datetime.fromtimestamp(newest, timezone.utc).isoformat() if newest else None,
+                "age_h": round(age_h, 1) if age_h is not None else None}
     # The session may be asleep while its job runs, leaving the readback at "running": let the run's own logs speak.
     if state.startswith("running") or state in ("quiet, can't check the job", "possibly died", "no readback yet", "status unknown"):
         lst, lsum = judge_from_log(run, plan)
@@ -493,7 +509,7 @@ def derive(it: dict, now: float) -> None:
         if not isinstance(d, dict):
             continue
         # Sessions sometimes write {"q", "a", "at"}: an answered question. Read it as text/closed, never as a blank open decision.
-        if d.get("closed") or d.get("a") or d.get("answer"):
+        if d.get("closed") or d.get("a") or d.get("answer") or CLOSED_DECISION.match(str(d.get("state") or "")):
             continue
         text = d.get("text") or d.get("q") or d.get("question") or f"(a decision in {it['id']}.json has no wording)"
         needs.append([d.get("kind", "decision"), text, d.get("since") or d.get("at"), d.get("id")])
@@ -504,9 +520,15 @@ def derive(it: dict, now: float) -> None:
         if c["promote"]:
             why = "used by more than one question" if len(c.get("used_by", [])) >= 2 else "its result is going into the paper"
             needs.append(["make permanent?", f"{c.get('what', 'code')} is a throwaway script, and {why}", None])
+    # One ask per readback: runs sharing a readback share its one status line, so listing each run repeats one question.
+    waiting = {}
     for r in it.get("runs_status", []):
         if r["state"] == "waiting on Phil":
-            needs.append(["run waiting on you", f"{r['label']} ({r.get('machine', '?')}): {r.get('summary', '')}", r.get("newest")])
+            waiting.setdefault(r.get("readback") or r["label"], []).append(r)
+    for rs in waiting.values():
+        r = rs[0]
+        who = f"{r['label']} ({r.get('machine', '?')})" if len(rs) == 1 else f"{len(rs)} runs sharing one readback"
+        needs.append(["run waiting on you", f"{who}: {r.get('summary', '')}", max((x.get("newest") or "" for x in rs), default=None) or None])
     it["needs_you"] = needs
     g = it.get("grid") or {}
     cells = [c for grp in g.get("groups", []) for r in grp.get("rows", []) for c in r.get("cells", [])]

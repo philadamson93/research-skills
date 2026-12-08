@@ -277,3 +277,41 @@ class TestYoursLine(unittest.TestCase):
     def test_real_ask_is_asked(self):
         self.assertEqual(self._b("Your verdict on the page"), "asked")
         self.assertEqual(self._b("Noting the cost, approve the run?"), "asked")
+
+
+class SharedReadbackAsks(unittest.TestCase):
+    """One 'waiting on Phil' readback shared by many runs is one ask, and finished runs don't re-raise it."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.plan = Path(self.tmp.name) / "planning"
+        (self.plan / "x").mkdir(parents=True)
+        (self.plan / "x" / "rb.md").write_text("Status: waiting on Phil — pick the text tower\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_(self, label, state=None):
+        r = {"label": label, "machine": "box", "readback": "planning/x/rb.md"}
+        if state:
+            r["state"] = state
+        return b.run_status(r, self.plan, time.time(), {})
+
+    def test_own_finished_state_beats_shared_readback(self):
+        self.assertEqual(self.run_("a", "done 4:29 PM PST 12-07 (findings 0.704)")["state"], "done")
+        self.assertEqual(self.run_("b", "cancelled")["state"], "cancelled")
+        self.assertEqual(self.run_("c", "failed")["state"], "failed")
+        self.assertEqual(self.run_("d", "running (started 5:43 PM)")["state"], "waiting on Phil")
+        self.assertEqual(self.run_("e")["state"], "waiting on Phil")
+
+    def test_many_runs_one_readback_is_one_ask(self):
+        it = {"id": "q", "runs_status": [self.run_("a"), self.run_("b"), self.run_("c", "done")]}
+        b.derive(it, time.time())
+        asks = [n for n in it["needs_you"] if n[0] == "run waiting on you"]
+        self.assertEqual(len(asks), 1)
+        self.assertIn("2 runs sharing one readback", asks[0][1])
+
+    def test_decision_state_words(self):
+        it = {"id": "q", "decisions": [{"q": "A", "state": "approved 12-06"}, {"q": "B", "state": "open, needs Phil's go"},
+                                       {"q": "C", "state": "decided 12-07: yes"}]}
+        b.derive(it, time.time())
+        self.assertEqual([n[1] for n in it["needs_you"]], ["B"])

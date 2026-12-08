@@ -1,5 +1,5 @@
 ---
-description: Hard pre-commit gate scanning files for PHI (Protected Health Information) leakage in medical-data research repos — patient identifiers, DICOM UIDs, accession numbers, clinical dates, sample row data, free-text report excerpts, embedded images. ALSO surfaces every doc file in the commit and requires **the human user (not Claude)** to explicitly read and acknowledge each one before sign-off — Claude having read the file does NOT count. TRIGGER before committing in any repo where work touches BigQuery / OMOP / NeuralFrame / DICOM / EHR data (cues: project CLAUDE.md mentions PHI/PHI-handling; recent commits reference task tables, image_occurrence, person_id, NeuralFrame, OMOP releases; presence of BQ credential usage; an explicit memory note about PHI safeguards). ALSO TRIGGER when the user says "PHI vet", "PHI scan", "check for patient data", "scrub for PHI", or "vet this commit". When a companion PreToolUse hook (`hooks/phi-vet-gate.sh`) is installed, that hook will BLOCK `git commit` in medical-data repos until this skill has written a sign-off marker for the current staged tree — this skill is the only path through the gate. The commit-review skill ESCALATES to this skill when working in a medical-data repo. SKIP only if the user explicitly says "skip the PHI check" — never skip silently; if skipped, still write the marker (with the rationale appended) so the user's override is auditable.
+description: Hard pre-commit gate scanning files for PHI (Protected Health Information) leakage in medical-data research repos — patient identifiers, DICOM UIDs, accession numbers, clinical dates, sample row data, free-text report excerpts, embedded images. ALSO requires **the human user (not Claude)** to explicitly read, before sign-off, every doc file in the commit and, on every commit including code-only ones, the comments, docstrings and messages it adds plus the commit message — Claude having read them does NOT count. TRIGGER before committing in any repo where work touches BigQuery / OMOP / NeuralFrame / DICOM / EHR data (cues: project CLAUDE.md mentions PHI/PHI-handling; recent commits reference task tables, image_occurrence, person_id, NeuralFrame, OMOP releases; presence of BQ credential usage; an explicit memory note about PHI safeguards). ALSO TRIGGER when the user says "PHI vet", "PHI scan", "check for patient data", "scrub for PHI", or "vet this commit". When a companion PreToolUse hook (`hooks/phi-vet-gate.sh`) is installed, that hook will BLOCK `git commit` in medical-data repos until this skill has written a sign-off marker for the current staged tree — this skill is the only path through the gate. The commit-review skill ESCALATES to this skill when working in a medical-data repo. SKIP only if the user explicitly says "skip the PHI check" — never skip silently; if skipped, still write the marker (with the rationale appended) so the user's override is auditable.
 ---
 
 You are running the **`/phi-vet`** command. Hard pre-commit gate that catches PHI (patient/encounter/study identifiers, sample row data, free-text excerpts, image files) in files about to be committed from a medical-data research repo.
@@ -139,7 +139,7 @@ This step is what turns a passing PHI scan into a *committable* state. Two parts
 
 ### 5a. Doc-read sign-off — **this is the HUMAN's read, not Claude's**
 
-PHI scan catches data leakage; it does not catch editorialization, private working-group content, or prose the user wouldn't want committed unread. So before declaring SAFE-to-commit, enumerate every doc file in the staged tree and require **the human user** to confirm they have personally opened and read each one.
+PHI scan catches data leakage; it does not catch editorialization, private working-group content, or prose the user wouldn't want committed unread. So before declaring SAFE-to-commit, require **the human user** to confirm they have personally read the text the commit adds inside code plus the commit message (every commit, code-only included; see *The code text* below), and every doc file in the staged tree.
 
 **Critical rule**: Claude having read the file during the PHI scan does NOT satisfy this step. Claude already reads every staged file in Step 2 (the threat-catalog pass); that's a PHI scan, not the user's appropriateness review. The user's eyes on the prose are the load-bearing check here — for editorialization, tone, private-context leakage, and "did Claude write something I wouldn't have said myself." Never answer the AskUserQuestion on the user's behalf; never infer ack from earlier conversation; never proceed because "the file looks fine" — only proceed when the user has clicked "Yes, I read it" (or supplied the explicit skip rationale).
 
@@ -166,9 +166,29 @@ Doc files = anything in: `*.md`, `*.markdown`, `*.rst`, `*.txt`, `*.html`. Get t
 git diff --cached --name-only -- '*.md' '*.markdown' '*.rst' '*.txt' '*.html'
 ```
 
-If the list is empty, skip to 5b.
+**The code text, on every commit (code-only and mixed alike).** Docs are not the only prose a commit
+publishes. Every commit also needs the human to read the text it adds inside code: added comments, docstrings,
+log and error messages, help strings, other prose string literals, and the commit message. Do this before the
+doc reads below, or as the whole of 5a when no doc is staged. Never skip to 5b because the doc list is empty.
 
-Otherwise, surface ALL doc paths via `AskUserQuestion` — per the global "Multi-choice → AskUserQuestion" preference. Batch up to 4 questions per call (the tool's max), one question per doc. Phrasing per question must make the human-vs-Claude distinction explicit:
+1. **Draft the commit message now**, before asking, and commit with exactly that text. If it changes later,
+   show the new message and ask again.
+2. **Type the text into the body of your reply**, grouped by file, in fenced blocks. Leave the code itself out
+   and say in one line what the code change does. Loading it with `git diff` or `rg` only shows it to you: the
+   same invisible-output rule and pre-ack check as for docs (below) apply here.
+3. **Ask one `AskUserQuestion`**: "Have YOU read the text printed above (comments, docstrings, messages, commit
+   message)? My reading it during the scan does not count." Options: **Yes, I read it** / **Change
+   something**. This single combined question is a deliberate exception to the one-doc-per-turn rule below.
+   Comments are short; docs still get one question each.
+4. **On "Change something"**: make the edit, re-stage, re-run the Step 2 scan on the new tree, print the text
+   again and ask again. Never write the marker on the old answer.
+5. **Record it in the marker's `Doc-read:` line**, e.g. `Doc-read: code text read (3 files + commit message);
+   K docs acknowledged ($M skipped-with-rationale)`, so the record shows a read happened and not a skip.
+
+This is the human's oversight step, not a formality: Phil asked for it about once a week before it was written
+down (2026-12-08).
+
+When docs are staged, surface ALL doc paths via `AskUserQuestion` — per the global "Multi-choice → AskUserQuestion" preference. Batch up to 4 questions per call (the tool's max), one question per doc. Phrasing per question must make the human-vs-Claude distinction explicit:
 
 > *"Have YOU personally opened and read `path/to/doc.md`? (Claude having read it during the scan does not count — this is the human appropriateness review.)"*
 > Options: **Yes, I read it** / **No, print it for me first** / **Skip — I trust the change** (escape hatch with rationale logged)
@@ -192,7 +212,7 @@ Multiple docs → multiple AskUserQuestion rounds. Don't compress into one "have
 
 ### 5b. Write the sign-off marker
 
-Once Step 4 is SAFE and Step 5a is complete (every doc acknowledged or explicitly skipped-with-rationale), write the marker that the `phi-vet-gate.sh` hook checks for:
+Once Step 4 is SAFE and Step 5a is complete (the human answered "Yes, I read it" to the code-text question, and every doc was acknowledged or explicitly skipped-with-rationale), write the marker that the `phi-vet-gate.sh` hook checks for:
 
 ```bash
 git_root="$(git rev-parse --show-toplevel)"
@@ -210,7 +230,7 @@ mkdir -p "$common_git_dir/phi-vet"
   echo "Reviewer:   $(git -C "$git_root" config user.name || whoami)"
   echo "Skill:      /phi-vet"
   echo "PHI scan:   PASS (N files)"
-  echo "Doc-read:   K docs acknowledged ($M skipped-with-rationale)"
+  echo "Doc-read:   code text read (F files + commit message); K docs acknowledged ($M skipped-with-rationale)"
   # If user invoked the skip path ("skip the PHI check") for the whole vet,
   # append the rationale line here instead of the above PASS lines.
 } > "$common_git_dir/phi-vet/${tree_sha}.signed-off"

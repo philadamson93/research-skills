@@ -58,7 +58,12 @@ git -C "$REPO" -c core.hooksPath=/dev/null commit -q -m baseline
 # ---------------------------------------------------------------- 1. code only
 echo "print(2)" > "$REPO/code.py"
 git -C "$REPO" add code.py
-check "a code-only commit asks for no reads" "$(docs_asked)" "0"
+check "a code-only commit asks for no doc reads" "$(docs_asked)" "0"
+if fire | grep -q "code-only included, also needs the human to read the prose it adds"; then
+  ok "but still asks the human to read the code's comments and the commit message"
+else
+  bad "a code-only commit is told it needs no human read at all"
+fi
 check "and claims no deletions"              "$(docs_deleted)" ""
 git -C "$REPO" reset -q
 

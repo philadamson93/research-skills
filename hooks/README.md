@@ -6,7 +6,8 @@ Claude Code **hooks** that compose with the slash-command skills in `../commands
 
 | Hook | Lifecycle | Purpose |
 |---|---|---|
-| [`phi-vet-gate.sh`](phi-vet-gate.sh) | `PreToolUse` (Bash) | Hard-gates `git commit` in medical-data research repos until [`/phi-vet`](../commands/phi-vet.md) has signed off on the current staged tree. Forces both a PHI scan **and** explicit per-doc read-acknowledgement **from the human user** (Claude having read the file during the scan does NOT count — the user's own eyes on every staged doc are the load-bearing check) before any commit lands. Self-gates by machine via [`lib/is-phi-free-machine.sh`](#machine-gate--fail-closed-phi-free-allowlist) — inert on PHI-free machines. |
+| [`phi-vet-gate.sh`](phi-vet-gate.sh) | `PreToolUse` (Bash, Write, Edit, MultiEdit, NotebookEdit) | Hard-gates `git commit` in medical-data research repos until [`/phi-vet`](../commands/phi-vet.md) has signed off on the current staged tree. Forces both a PHI scan **and** explicit per-doc read-acknowledgement **from the human user** (Claude having read the file during the scan does NOT count — the user's own eyes on every staged doc are the load-bearing check) before any commit lands. Self-gates by machine via [`lib/is-phi-free-machine.sh`](#machine-gate--fail-closed-phi-free-allowlist) — inert on PHI-free machines. |
+| [`phi-vet-signoff.sh`](phi-vet-signoff.sh) | `PostToolUse` (AskUserQuestion) | Writes the `/phi-vet` sign-off marker when the **human** answers the sign-off question with **Yes, sign off**, for the exact staged tree named in the question (re-checked with `git write-tree`). The session never writes the marker: auto mode blocks a session approving its own commit, and nobody should have to paste code into the chat to get past that (2026-12-08). Trusts only the recorded answer, refuses a pre-filled one. Tests: [`tests/phi_vet_signoff_tests.sh`](tests/phi_vet_signoff_tests.sh). |
 | [`mnt-delete-gate.sh`](mnt-delete-gate.sh) | `PreToolUse` (Bash) | Guards destructive Bash ops against the `/mnt` shared bucket mount (irreplaceable results/data): `rm`/`rmdir`/`unlink`/`shred`/`truncate`, `mv`, `dd of=`, `rsync --delete`, `find -delete`, and truncating redirects. **Binds each verb to its actual target** and resolves it with `realpath -m` (so a delete reaching the mount through a symlink is caught, and a delete merely mentioning `/mnt` in a sibling subcommand is not). Three outcomes: **DENY** a whole-mount-root delete (`permissionDecision:"deny"`); **PASS** silently inside the scratch write-zones (`planning/`, `session-docs/`, `plan-explainers/`, any `tmp/`); **ASK** (`permissionDecision:"ask"`) for a mount delete outside them. Deletes off the mount are not gated. |
 | [`provision-gate.sh`](provision-gate.sh) | `PreToolUse` (Bash) | Asks for **human approval** before expensive / irreversible cloud provisioning — `gcloud compute instances create/start`, `disks create/resize`, bucket create, `terraform apply/destroy`. Tolerates normal flag placement (`gcloud beta …`, `gcloud --project p …`, `gsutil -m mb`, `terraform -chdir=… apply`). Motivated by a real post-auto-compact incident (a VM + 1.5TB disk created with no approval). Returns `permissionDecision:"ask"`. |
 | [`post-compact-reinject.sh`](post-compact-reinject.sh) | `SessionStart` (`compact`) | Re-injects the `claude_ops` **non-negotiables** (spec-before-code, ask-before-destructive, PHI discipline, executor lane) into a fresh context after a compact, since the docs don't guarantee `CLAUDE.md` survives one. Fires on the `compact` start reason (which covers **both** an automatic compact and a manual `/compact`). |
@@ -36,31 +37,17 @@ ls -l ~/code/research-skills/hooks/phi-vet-gate.sh
 chmod +x ~/code/research-skills/hooks/phi-vet-gate.sh  # if not already executable
 ```
 
-### Step 2 — Register the hook in `~/.claude/settings.json`
+### Step 2 — Register both PHI hooks
 
-Add the `hooks` block to your existing `~/.claude/settings.json`. If the file is currently `{}` or has just `effortLevel`, merge the structure below in:
+From the main clone (not a worktree), run once per machine, then restart running Claude Code sessions:
 
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/Users/YOUR_USERNAME/code/research-skills/hooks/phi-vet-gate.sh"
-          }
-        ]
-      }
-    ]
-  }
-}
+```bash
+python3 ~/code/research-skills/hooks/install-phi-hooks.py
 ```
 
-Replace `/Users/YOUR_USERNAME/code/research-skills/...` with the absolute path on your machine (Claude Code does **not** expand `~` in hook command paths).
+It registers `phi-vet-gate.sh` (PreToolUse, matcher `Bash|Write|Edit|MultiEdit|NotebookEdit`) and `phi-vet-signoff.sh` (PostToolUse, AskUserQuestion) in `~/.claude/settings.json` with absolute paths, backs the file up first, keeps every other setting and hook, and is safe to re-run. Both hooks are needed: the gate without the sign-off hook leaves no way to commit except pasting a marker by hand.
 
-If you already have a `PreToolUse` block, append this hook entry to the array of matchers (you can have many). Matching hooks may run **in parallel**, and the effective decision follows Claude Code's precedence (`deny` > `ask` > `allow`) — not textual order — so each hook must be self-contained and order-independent.
+A session can't do this step for you: auto mode blocks a session adding hooks to settings (seen on hcpu-01, 2026-12-09), which is right for a hook that writes sign-offs. The gate itself does not watch `~/.claude/settings.json`; blocking that would stop ordinary settings changes, so removing the hooks from settings is left to auto mode and to you.
 
 ### Step 3 — Sanity check
 
@@ -68,9 +55,9 @@ If you already have a `PreToolUse` block, append this hook entry to the array of
 
 Open a fresh Claude Code session in any medical-data repo (`vista-eval`, `vista-ct`, `vista_bench`, `path-extract`, …) and ask Claude to make a trivial commit. The hook should block with output like:
 
-> PHI gate: this commit lands in a medical-data research repo (`vista-eval`), and the staged tree `5336…` has not been signed off by `/phi-vet`. Required: invoke `/phi-vet` to (a) scan the staged content … (b) surface every doc file in the commit and require the user to explicitly acknowledge they have read it, (c) on full approval, write a sign-off marker at `.git/phi-vet/5336….signed-off`. Once the marker exists, re-attempting `git commit` will pass this gate.
+> PHI gate: this commit lands in a medical-data research repo (`vista-eval`), and the staged tree `5336…` has not been signed off by `/phi-vet`. Required: invoke `/phi-vet` to (a) scan the staged content … (b) surface every doc file in the commit and require the user to explicitly acknowledge they have read it, (c) on full approval, ask the human the sign-off question (`PHI sign-off: repo=<root> tree=5336… …`); `phi-vet-signoff.sh` writes the marker when they pick 'Yes, sign off'. Never write the marker yourself … Once the marker exists, re-attempting `git commit` will pass this gate.
 
-Claude should then invoke `/phi-vet`, run the PHI scan, walk **you** through per-doc read-acknowledgement (one AskUserQuestion per staged doc — your "Yes, I read it" is what the marker depends on, not Claude's scan), write the marker, and re-attempt the commit.
+Claude should then invoke `/phi-vet`, run the PHI scan, walk **you** through per-doc read-acknowledgement (one AskUserQuestion per staged doc), then ask one **PHI sign-off** question. Your **Yes, sign off** makes `phi-vet-signoff.sh` write the marker; Claude then re-attempts the commit. No code is printed for you to read.
 
 In a non-medical repo (e.g., this `research-skills` repo itself), the hook stays silent and commits proceed as normal.
 
@@ -134,8 +121,9 @@ after the terminator (so `cat <<EOF … EOF; rm -rf /mnt/x` still asks). See
 
 ### Wire-up (`~/.claude/settings.json`)
 
-Append the two gates to the existing `PreToolUse` → `Bash` matcher block, alongside
-`phi-vet-gate.sh`. Each is silent on non-matches and self-contained; matching hooks may run
+Add the two gates as their own `PreToolUse` → `Bash` matcher block. (`install-phi-hooks.py` registers
+`phi-vet-gate.sh` in a separate block with the matcher `Bash|Write|Edit|MultiEdit|NotebookEdit`; leave that one
+as it is.) Each is silent on non-matches and self-contained; matching hooks may run
 in parallel and the harness resolves them by precedence (`deny` > `ask` > `allow`), so their
 relative order does not matter:
 
@@ -146,7 +134,6 @@ relative order does not matter:
       {
         "matcher": "Bash",
         "hooks": [
-          {"type": "command", "command": "/ABS/PATH/research-skills/hooks/phi-vet-gate.sh"},
           {"type": "command", "command": "/ABS/PATH/research-skills/hooks/mnt-delete-gate.sh"},
           {"type": "command", "command": "/ABS/PATH/research-skills/hooks/provision-gate.sh"}
         ]
@@ -364,7 +351,7 @@ If you maintain a medical-data repo that doesn't hit any of these signals (rare)
 
 ## What the gate is keyed on
 
-Each pass through `/phi-vet` writes:
+When the human answers `/phi-vet`'s sign-off question with **Yes, sign off**, `phi-vet-signoff.sh` writes (the session never does: the gate blocks file-tool writes to a `*.signed-off` and to the installed gate exactly, and the obvious shell forms of running the hook or writing a marker; disguised shell commands could still get past, so the skill's rule matters too):
 
 ```
 .git/phi-vet/<staged-tree-sha>.signed-off
@@ -376,7 +363,7 @@ These markers live under `.git/` and are local-only — they don't pollute the r
 
 ## Bypassing the gate
 
-The skill itself supports an explicit user-driven bypass ("skip the PHI check" / "bypass phi-vet"). When invoked that way, `/phi-vet` still writes the marker — but appends the rationale, so the bypass is auditable. **Never bypass silently** is a hard rule of the skill, not the hook.
+The skill itself supports an explicit user-driven bypass ("skip the PHI check" / "bypass phi-vet"). When invoked that way, `/phi-vet` still asks the sign-off question, with `docs_read=skipped` in it, and the hook records that in the marker on the human's yes, so the bypass is auditable. **Never bypass silently** is a hard rule of the skill, not the hook.
 
 There is no environment-variable bypass for the hook. If you genuinely need one (e.g., automated CI commit step that has its own data-governance review), open an issue rather than hacking around it; the right fix is a separate hook matcher pattern, not a back-door. Note the [machine gate](#machine-gate--fail-closed-phi-free-allowlist) is *not* a bypass: it disables the gate per-machine via a version-controlled allowlist (PHI-free machines only), not per-commit.
 

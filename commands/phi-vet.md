@@ -1,5 +1,5 @@
 ---
-description: Hard pre-commit gate scanning files for PHI (Protected Health Information) leakage in medical-data research repos — patient identifiers, DICOM UIDs, accession numbers, clinical dates, sample row data, free-text report excerpts, embedded images. ALSO surfaces every doc file in the commit and requires **the human user (not Claude)** to explicitly read and acknowledge each one before sign-off — Claude having read the file does NOT count. TRIGGER before committing in any repo where work touches BigQuery / OMOP / NeuralFrame / DICOM / EHR data (cues: project CLAUDE.md mentions PHI/PHI-handling; recent commits reference task tables, image_occurrence, person_id, NeuralFrame, OMOP releases; presence of BQ credential usage; an explicit memory note about PHI safeguards). ALSO TRIGGER when the user says "PHI vet", "PHI scan", "check for patient data", "scrub for PHI", or "vet this commit". When a companion PreToolUse hook (`hooks/phi-vet-gate.sh`) is installed, that hook will BLOCK `git commit` in medical-data repos until this skill has written a sign-off marker for the current staged tree — this skill is the only path through the gate. The commit-review skill ESCALATES to this skill when working in a medical-data repo. SKIP only if the user explicitly says "skip the PHI check" — never skip silently; if skipped, still write the marker (with the rationale appended) so the user's override is auditable.
+description: Hard pre-commit gate scanning files for PHI (Protected Health Information) leakage in medical-data research repos — patient identifiers, DICOM UIDs, accession numbers, clinical dates, sample row data, free-text report excerpts, embedded images. ALSO surfaces every doc file in the commit and requires **the human user (not Claude)** to explicitly read and acknowledge each one before sign-off — Claude having read the file does NOT count. TRIGGER before committing in any repo where work touches BigQuery / OMOP / NeuralFrame / DICOM / EHR data (cues: project CLAUDE.md mentions PHI/PHI-handling; recent commits reference task tables, image_occurrence, person_id, NeuralFrame, OMOP releases; presence of BQ credential usage; an explicit memory note about PHI safeguards). ALSO TRIGGER when the user says "PHI vet", "PHI scan", "check for patient data", "scrub for PHI", or "vet this commit". When a companion PreToolUse hook (`hooks/phi-vet-gate.sh`) is installed, that hook will BLOCK `git commit` in medical-data repos until the human signs off the current staged tree through this skill's sign-off question (the companion PostToolUse hook `hooks/phi-vet-signoff.sh` writes the marker on their "Yes, sign off"; the session never writes it) — this skill is the only path through the gate. The commit-review skill ESCALATES to this skill when working in a medical-data repo. SKIP only if the user explicitly says "skip the PHI check" — never skip silently; if skipped, still ask the sign-off question (docs_read=skipped) so the user's override is recorded in the marker.
 ---
 
 You are running the **`/phi-vet`** command. Hard pre-commit gate that catches PHI (patient/encounter/study identifiers, sample row data, free-text excerpts, image files) in files about to be committed from a medical-data research repo.
@@ -133,7 +133,7 @@ If all files are **SAFE**:
 
 ---
 
-## Step 5 — Doc-read sign-off + sign-off marker
+## Step 5 — Doc-read sign-off + the human's sign-off click
 
 This step is what turns a passing PHI scan into a *committable* state. Two parts:
 
@@ -190,38 +190,40 @@ Then re-ask the question once they've read it. If they pick **Skip — I trust t
 
 Multiple docs → multiple AskUserQuestion rounds. Don't compress into one "have you read all of these?" question — the per-file surface is the value, and a single composite ack lets a tired user wave through without thinking.
 
-### 5b. Write the sign-off marker
+### 5b. Ask the human to sign off — the hook writes the marker, never you
 
-Once Step 4 is SAFE and Step 5a is complete (every doc acknowledged or explicitly skipped-with-rationale), write the marker that the `phi-vet-gate.sh` hook checks for:
+**Never write the marker yourself**, by any tool. Auto mode blocks a session approving its own commit, and it
+should. The marker is written by `hooks/phi-vet-signoff.sh` (a PostToolUse hook on AskUserQuestion) when the
+human picks **Yes, sign off**. Code is never printed for this step: the human signs off on your scan report from
+Step 4 plus their own doc reads from 5a (Phil, 2026-12-08).
 
-```bash
-git_root="$(git rev-parse --show-toplevel)"
-# Use --git-common-dir so the marker path works in both the main checkout
-# (.git/ is a real directory) and worktrees (where .git is a regular file
-# pointing into .git/worktrees/<name>/; only the common dir is a real
-# directory shared across all worktrees). --path-format=absolute keeps the
-# expression robust regardless of cwd.
-common_git_dir="$(git -C "$git_root" rev-parse --path-format=absolute --git-common-dir)"
-tree_sha="$(git -C "$git_root" write-tree)"
-mkdir -p "$common_git_dir/phi-vet"
-{
-  echo "Signed off: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "Tree:       $tree_sha"
-  echo "Reviewer:   $(git -C "$git_root" config user.name || whoami)"
-  echo "Skill:      /phi-vet"
-  echo "PHI scan:   PASS (N files)"
-  echo "Doc-read:   K docs acknowledged ($M skipped-with-rationale)"
-  # If user invoked the skip path ("skip the PHI check") for the whole vet,
-  # append the rationale line here instead of the above PASS lines.
-} > "$common_git_dir/phi-vet/${tree_sha}.signed-off"
-```
+Once Step 4 is SAFE and 5a is complete:
 
-The marker is keyed on the staged tree's SHA. If the user adds, removes, or modifies a staged file after this marker is written, `git write-tree` produces a different SHA and the hook will require re-vetting. This is intentional.
+1. Stage exactly what will be committed, then read the tree SHA and the repo root:
+   `git rev-parse --show-toplevel` and `git write-tree`.
+2. Ask **one** `AskUserQuestion` in exactly this form (the hook parses it; keep `repo=` and `tree=` verbatim):
+
+   > question: `PHI sign-off: repo=<absolute repo root> tree=<40-hex tree SHA> files=<N> docs_read=<K>. Sign off this commit?`
+   > header: `PHI sign-off` · options: **Yes, sign off** / **No, hold the commit**
+
+   Never put an `answers` field in the call: the hook refuses a pre-filled answer, even a yes.
+3. Read what the hook told you in the tool result. It says either that it wrote the sign-off ("Commit now") or
+   why it didn't (the human said no, the staged tree changed since, the question was malformed). On a write,
+   commit without touching the index. If you change anything staged, the tree SHA changes: go back to step 1.
+4. **The human dismissed the question** (no answer came back): ask again or stop; that is not a missing hook.
+   **They answered but the hook said nothing** means the hook isn't installed or loaded on this machine (an
+   installed hook always answers a question that mentions a PHI sign-off, even a misformatted one). Don't write the marker
+   yourself, don't run the hook from the shell, and don't hand the human a marker-writing paste. The gate blocks
+   all of these. Tell the human and give them the install line:
+   `python3 ~/code/research-skills/hooks/install-phi-hooks.py`, then restart the session and ask again.
+
+Skip path ("skip the PHI check"): ask the same question with `docs_read=skipped` in it, so the marker records that
+the human skipped; never bypass silently.
 
 Then print:
 
 ```
-✓ Signed off PHI vet for staged tree <short-sha>. Commit gate cleared.
+✓ PHI sign-off written by the hook for staged tree <short-sha>. Commit gate cleared.
 ```
 
 Hand off to the calling skill (commit-review) or to the user.

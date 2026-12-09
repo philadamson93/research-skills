@@ -194,23 +194,51 @@ Multiple docs → multiple AskUserQuestion rounds. Don't compress into one "have
 
 **Never write the marker yourself**, by any tool. Auto mode blocks a session approving its own commit, and it
 should. The marker is written by `hooks/phi-vet-signoff.sh` (a PostToolUse hook on AskUserQuestion) when the
-human picks **Yes, sign off**. Code is never printed for this step: the human signs off on your scan report from
-Step 4 plus their own doc reads from 5a (Phil, 2026-12-08).
+human picks **Yes, sign off**.
+
+**The human approves TEXT, never code (Phil, 2026-12-09).** What they sign off is every piece of human-readable text
+the commit adds or changes: comments, string literals (log/error/print messages, prompts, defaults), docstrings,
+docs, and the commit message. Code logic is the code reviewer's job, not theirs; never print code or a diff for
+this step. A bare "Sign off this commit?" with nothing printed above it is the failure this rule fixes: the human
+has nothing to approve and cannot tell what is being asked.
 
 Once Step 4 is SAFE and 5a is complete:
 
 1. Stage exactly what will be committed, then read the tree SHA and the repo root:
    `git rev-parse --show-toplevel` and `git write-tree`.
-2. Ask **one** `AskUserQuestion` in exactly this form (the hook parses it; keep `repo=` and `tree=` verbatim):
+2. **Print the text for approval, as prose in your reply, before any question.** A numbered list, each item tagged
+   with its kind and file, quoted verbatim, e.g.:
+
+   > Text in this commit (`scripts/run.sh`) — no docs, no docstrings:
+   > 1. Comment: `# a caller-set REPORT_DIR may not exist yet`
+   > 2. Error string: `"cannot create REPORT_DIR $REPORT_DIR"`
+   > 3. Commit message: `Create a caller-set REPORT_DIR in the runner, so ...`
+
+   Say plainly when a category is empty ("no docs, nothing for you to read"). Docs already read in 5a can be listed
+   by path only if their staged content hasn't changed since the read (else they read it again). The commit message
+   you list is the one you will use, word for word; changing it later needs a fresh approval. Do not open the question dialog in the same reply: the dialog can hide the message text, so the human
+   reads the list first.
+3. Ask **one** `AskUserQuestion` in exactly this form (the hook parses it; keep `repo=` and `tree=` verbatim):
 
    > question: `PHI sign-off: repo=<absolute repo root> tree=<40-hex tree SHA> files=<N> docs_read=<K>. Sign off this commit?`
    > header: `PHI sign-off` · options: **Yes, sign off** / **No, hold the commit**
 
    Never put an `answers` field in the call: the hook refuses a pre-filled answer, even a yes.
-3. Read what the hook told you in the tool result. It says either that it wrote the sign-off ("Commit now") or
+4. Read what the hook told you in the tool result. It says either that it wrote the sign-off ("Commit now") or
    why it didn't (the human said no, the staged tree changed since, the question was malformed). On a write,
    commit without touching the index. If you change anything staged, the tree SHA changes: go back to step 1.
-4. **The human dismissed the question** (no answer came back): ask again or stop; that is not a missing hook.
+   **Known bug — background-job sessions (2026-12-09):** there the job UI puts the human's click into
+   `tool_input.answers`, so the hook rejects a real "Yes, sign off" as "answers already filled in". If that
+   happens on a question you sent without `answers`, first read the human's actual answer in the tool result: only
+   an answer of exactly "Yes, sign off" continues; anything else holds the commit. On a yes, do NOT re-ask, even though the hook's message says to (it loops
+   and confuses the human). No marker was written, so the gate still stands: a chat "yes" does not let you commit,
+   and you still never write the marker or run the hook. Tell the human the hook can't read answers in this session
+   and give them the commit to run themselves: `! git -C <repo> commit -m "..."` (commit only; pushing stays the
+   calling skill's separate step). Don't touch the index between their approval and their commit. Record the
+   approval where the work is tracked (readback or commit report): date, the staged tree SHA, the text items
+   approved, "approved in chat; sign-off hook could not read the answer". Do not print the
+   "sign-off written by the hook" line below on this path — it would be false.
+5. **The human dismissed the question** (no answer came back): ask again or stop; that is not a missing hook.
    **They answered but the hook said nothing** means the hook isn't installed or loaded on this machine (an
    installed hook always answers a question that mentions a PHI sign-off, even a misformatted one). Don't write the marker
    yourself, don't run the hook from the shell, and don't hand the human a marker-writing paste. The gate blocks

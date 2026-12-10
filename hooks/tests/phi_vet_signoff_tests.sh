@@ -64,9 +64,12 @@ fire "No, hold the commit" >/dev/null
 fire "sure go ahead" >/dev/null
 [ ! -f "$MARK" ] && ok "a typed free-text reply writes no marker" || bad "free text wrote a marker"
 
-out="$(fire "Yes, sign off" "Yes, sign off")"
-[ ! -f "$MARK" ] && echo "$out" | grep -q "already filled in" && ok "a pre-filled answer is refused even when it says yes" \
-  || bad "pre-filled answer was accepted ($out)"
+# Background-job sessions copy the human's click into tool_input.answers too; that must still count (2026-12-09).
+fire "No, hold the commit" "Yes, sign off" >/dev/null
+[ ! -f "$MARK" ] && ok "a yes in tool_input.answers does not override the recorded no" || bad "tool_input.answers overrode the recorded answer"
+fire "Yes, sign off" "Yes, sign off" >/dev/null
+[ -f "$MARK" ] && ok "a background-job yes (also in tool_input.answers) writes the marker" || bad "background-job yes was refused"
+rm -f "$MARK"
 
 echo "print(2)" > "$REPO/code.py"; git -C "$REPO" add code.py  # staged content changes after the question
 out="$(fire "Yes, sign off")"

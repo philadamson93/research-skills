@@ -13,8 +13,11 @@
 # Whose answer counts (tested on hcpu-01, 2026-12-09):
 #   - tool_response.answers holds what the human actually chose or typed. A model-supplied tool_input.answers did NOT
 #     skip the dialog, and the human's own reply replaced it in tool_response.
-#   - So: trust tool_response.answers only, and refuse outright when tool_input carries any answers (a pre-fill by
-#     the model, or a PreToolUse hook answering on the human's behalf via updatedInput).
+#   - So: trust tool_response.answers only. tool_input.answers is ignored, not refused: background-job sessions copy
+#     the human's real click there, and refusing it rejected every genuine sign-off in those sessions (Phil,
+#     2026-12-09). Tested live in a background-job session on hcpu-01 (2026-12-10): a model pre-fill of "No, hold the
+#     commit" still showed the dialog, and the human's "Yes, sign off" replaced it in tool_response. /phi-vet still
+#     forbids the pre-fill.
 #   - Only the exact text "Yes, sign off" counts: the option, or a human typing exactly that. Any other reply,
 #     typed or chosen, writes nothing.
 #   - Not yet tested live: an SDK host or PreToolUse hook answering on the human's behalf. If PostToolUse were handed
@@ -52,10 +55,6 @@ if [ -z "$q" ]; then
     say "PHI sign-off NOT written: the question must start exactly with \"PHI sign-off: repo=<root> tree=<SHA>\" (no leading spaces or markup). Ask again in the exact /phi-vet form."
   fi
   exit 0
-fi
-
-if [ "$(printf '%s' "$payload" | jq -r '(.tool_input.answers // {}) | length')" != "0" ]; then
-  say "PHI sign-off NOT written: the question arrived with answers already filled in, so the human did not answer it. Ask again with no answers field."
 fi
 
 answer="$(printf '%s' "$payload" | jq -r --arg q "$q" '.tool_response.answers[$q] // empty')"

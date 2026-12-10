@@ -223,21 +223,14 @@ Once Step 4 is SAFE and 5a is complete:
    > question: `PHI sign-off: repo=<absolute repo root> tree=<40-hex tree SHA> files=<N> docs_read=<K>. Sign off this commit?`
    > header: `PHI sign-off` · options: **Yes, sign off** / **No, hold the commit**
 
-   Never put an `answers` field in the call: the hook refuses a pre-filled answer, even a yes.
+   Never put an `answers` field in the call: the answer must be the human's click, never yours. (The hook no
+   longer refuses a call that has `answers` filled in, because background-job sessions put the human's real click
+   there, so this rule is yours to keep, not the hook's; Phil, 2026-12-09.)
 4. Read what the hook told you in the tool result. It says either that it wrote the sign-off ("Commit now") or
    why it didn't (the human said no, the staged tree changed since, the question was malformed). On a write,
    commit without touching the index. If you change anything staged, the tree SHA changes: go back to step 1.
-   **Known bug — background-job sessions (2026-12-09):** there the job UI puts the human's click into
-   `tool_input.answers`, so the hook rejects a real "Yes, sign off" as "answers already filled in". If that
-   happens on a question you sent without `answers`, first read the human's actual answer in the tool result: only
-   an answer of exactly "Yes, sign off" continues; anything else holds the commit. On a yes, do NOT re-ask, even though the hook's message says to (it loops
-   and confuses the human). No marker was written, so the gate still stands: a chat "yes" does not let you commit,
-   and you still never write the marker or run the hook. Tell the human the hook can't read answers in this session
-   and give them the commit to run themselves: `! git -C <repo> commit -m "..."` (commit only; pushing stays the
-   calling skill's separate step). Don't touch the index between their approval and their commit. Record the
-   approval where the work is tracked (readback or commit report): date, the staged tree SHA, the text items
-   approved, "approved in chat; sign-off hook could not read the answer". Do not print the
-   "sign-off written by the hook" line below on this path — it would be false.
+   If the hook says "answers already filled in", that machine's research-skills copy predates the fix: don't
+   re-ask and don't commit. Tell the human to pull research-skills there, then ask again.
 5. **The human dismissed the question** (no answer came back): ask again or stop; that is not a missing hook.
    **They answered but the hook said nothing** means the hook isn't installed or loaded on this machine (an
    installed hook always answers a question that mentions a PHI sign-off, even a misformatted one). Don't write the marker

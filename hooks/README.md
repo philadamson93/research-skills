@@ -204,12 +204,25 @@ OS/IAM least-privilege on the mount:**
 1. **Runtime indirection is invisible.** `eval`, `$(…)`, backticks, shell variables, and
    `xargs` with a dynamically-supplied path are **not** expanded (only *symlinks* are, via
    `realpath`). `rm -rf "$MNT_TARGET"` (where the var resolves under `/mnt`) will not fire — the
-   target is not literal in the command. The real backstop is **least-privilege on the mount** (a
-   service account without object-delete, or a read-only mount), outside Claude Code.
+   target is not literal in the command. Globs are not expanded either, so one whose literal
+   text is off the mount but which matches paths on it (`rm -rf /m*/su-vista-uscentral1`) passes
+   silently. (The fallback tokenizer, used only when `xargs` cannot parse the line, does expand
+   globs, by accident.) Directory changes inside the command (`cd`, `pushd`, `env -C`, …) are
+   not followed: relative operands resolve against the session's cwd, so
+   `cd /mnt/<bucket>/x && rm -rf results` from off the mount passes silently. (The local-SSD
+   exemption, 4a, changes decisions only for commands its allowlist accepts, which contain no
+   `cd`; everywhere else the gate keeps every ask it had, including accidental ones.) The real
+   backstop is **least-privilege on the mount** (a service account
+   without object-delete, or a read-only mount), outside Claude Code.
 2. **The target parser is light, not a shell.** It tokenizes with `xargs` (quote-aware) and knows
    the argument shape of each gated verb, but exotic constructs (unusual flag ordering, deletes
-   fanned out by a pipeline) can be mis-parsed. On any parse it can't resolve confidently it errs
-   toward **ASK**, never toward silent-allow.
+   fanned out by a pipeline) can be mis-parsed. When it finds a destructive verb it can't bind
+   to a target, it asks. It does **not** see every operand: `mv`/`cp` destinations, an `rsync`
+   destination followed by a value-taking option, paths fed in by `xargs`, and the inside of
+   `bash -c "…"` strings are not judged, so those can pass silently when nothing else in the
+   command is on the mount (known gaps, found in review 2026-12-10). Trailing redirects
+   (`2>&1`, `> log`) are skipped when looking for the `rsync` destination; a redirect glued
+   inside a word (`dst2>&1`) asks.
 
 **Deliberate scope choices:**
 
@@ -218,6 +231,29 @@ OS/IAM least-privilege on the mount:**
 4. **Write-zones pass silently.** Deletes resolving inside `planning/`, `session-docs/`,
    `plan-explainers/`, or any `tmp/` under the mount are expected scratch churn and are not
    prompted. Edit `WRITE_ZONES` / `PROTECTED_ROOTS` in `mnt-delete-gate.sh` to adjust.
+4a. **`/mnt/localssd` is not the bucket.** It is the VM's local scratch SSD, used only by that
+   VM, so plain cleanup there passes silently (job cleanup must never wait on a prompt), e.g.
+   `ls -la /mnt/localssd/ && du -sh /mnt/localssd/job_a; rm -rf /mnt/localssd/job_a /mnt/localssd/job_b`.
+   The exemption is an **allowlist over the whole command**. It passes only if:
+   - it is simple commands joined by `&&`, `;` or newlines: no pipes, `&`, quotes, escapes,
+     substitutions or globs; redirects only `2>/dev/null`, `>/dev/null`, `2>&1`, each as a
+     separate word (bash reads a glued `job2>&1-rf` as a redirect into a file in cwd);
+   - every verb is a bare `rm rmdir unlink ls du df` (not `/bin/rm`);
+   - every other word is a plain option (`-rf`, `--max-depth=1`) or an absolute path under
+     `/mnt/localssd/` made of `A-Za-z0-9._/=,:+@%-`, with no `.` or `..` components, and
+     never the SSD root itself for `rm`/`rmdir`/`unlink`.
+   Anything else asks exactly as before (including `find -delete`, `echo >`, `mv`, `rsync`,
+   relative paths and globs on the SSD). Such a command has no operand the parser cannot
+   see, so nothing can ride along. Review rounds bypassed every blocklist we tried (for
+   example `/bin/mv`, or `/mnt/localssd/../<bucket>`), which is why it is an allowlist.
+   Existing symlinks are resolved, so `rm -rf /mnt/localssd/<link into the bucket>` asks.
+   Assumes nothing is *mounted* under `/mnt/localssd` (realpath cannot see mount points; a
+   bucket or bind mount there would make its deletes pass). True on the VMs checked
+   2026-12-10 (`/mnt/localssd` is ext4 on local disk).
+4b. **Deletes that follow symlinks ask at least**, on or off the mount: `find -L|-follow …
+   -delete` and `rsync --delete` with `-K/-L/-k/--keep-dirlinks/--copy-links/--copy-dirlinks`.
+   What they remove can sit behind a link into the bucket. Their targets are still judged,
+   so one aimed at a protected root is still denied.
 5. **Provision verb set:** only Compute-Engine instances/disks, buckets, and terraform
    apply/destroy are gated (the incident class). Other cost-creating resources (GKE clusters,
    Cloud SQL, managed instance groups, …) are **not** gated — add them to `provision-gate.sh`

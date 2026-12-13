@@ -52,6 +52,10 @@ WRITE_ZONES=(
   /mnt/su-vista-uscentral1/chaudhari_lab/tmp
   /mnt/su-vista-uscentral1/vistabench/tmp
 )
+# The VM's local scratch SSD. Not the bucket, used only by this VM: deletes
+# inside it PASS. Emptying the whole SSD (its root, or a glob at its top level
+# such as /mnt/localssd/*) still ASKS, since other jobs on the box may use it.
+LOCALSSD_ROOT=/mnt/localssd
 
 is_on_mount() { case "$1" in /mnt|/mnt/*) return 0 ;; *) return 1 ;; esac; }
 
@@ -99,11 +103,42 @@ is_plan_tree() {
 # Resolves relative paths against $cwd and follows symlinks via realpath -m. A
 # resolution FAILURE is fail-closed to ASK (we don't know where it points).
 classify_target() {
-  local raw="$1" R
+  local raw="$1" R rel=0
   [ -n "$raw" ] || return 0
-  case "$raw" in /*) ;; *) raw="$cwd/$raw" ;; esac
+  case "$raw" in /*) ;; *) raw="$cwd/$raw"; rel=1 ;; esac
   R="$(realpath -m -- "$raw" 2>/dev/null)" || { echo ask; return 0; }
   [ -n "$R" ] || { echo ask; return 0; }
+  # Local SSD (R is already symlink-resolved, so a link under it that points
+  # into the bucket is judged by its real target, below).
+  if [ "$R" = "$LOCALSSD_ROOT" ]; then echo ask; return 0; fi
+  case "$R" in
+    "$LOCALSSD_ROOT"/*)
+      # The entry itself must live on the SSD too, not just what it resolves
+      # to: rm/unlink remove a final symlink, not its target. A link that sits
+      # in the bucket (reached via an SSD dir link) and points back to the SSD
+      # resolves onto the SSD, but deleting it changes the bucket.
+      local E
+      E="$(realpath -m -- "$(dirname -- "$raw")" 2>/dev/null)" || { echo ask; return 0; }
+      case "$E/" in "$LOCALSSD_ROOT"/*) ;; *) echo ask; return 0 ;; esac
+      # Candidate only: echoes "lssd". The caller passes it only if the WHOLE
+      # command qualifies (step 3b): the parser judges just some operands of
+      # some verbs, and before this exemption any local-SSD operand made the
+      # whole command ask, which covered those gaps.
+      # Pass ONLY a fully literal path. realpath sees the text, not what the
+      # shell will expand it to: a variable ($JOB empty -> the whole SSD), $( ),
+      # braces ({x,../bucket}) or a glob (cache/*/ through a link into the
+      # bucket) can all land somewhere else, so any of those characters ASKS.
+      # `~` too: ~ and ~- are $HOME and $OLDPWD to the shell.
+      # Extended-glob characters ( ) ! too (`shopt -s extglob` can be on; @ and
+      # + only act as extglob before a `(`).
+      case "$raw" in *['$`{}*?[~()!']*) echo ask; return 0 ;; esac
+      # A relative target may not be relative to $cwd at all: cd, pushd/popd,
+      # `env -C`, `sudo -D` ... can move the shell into the bucket first. Only
+      # ABSOLUTE local-SSD paths pass.
+      [ "$rel" -eq 1 ] && { echo ask; return 0; }
+      echo lssd
+      return 0 ;;
+  esac
   is_on_mount "$R" || return 0            # off-mount: not this gate's concern
   if is_protected_root "$R"; then echo deny; return 0; fi
   if is_plan_tree "$R"; then echo ask; return 0; fi   # before the write-zone allowlist
@@ -120,6 +155,10 @@ tokenize() {
     return 0
   fi
   line="${line//\"/}"; line="${line//\'/}"
+  # Unquoted on purpose (as before): this shell may expand a glob into real
+  # paths, which lets the gate see e.g. a bucket root behind /m*/... . Safe for
+  # the local-SSD exemption, whose allowlist (3b) reads the RAW command and
+  # rejects globs and quotes regardless of what expanded here.
   printf '%s\n' $line
 }
 
@@ -144,7 +183,7 @@ opt_takes_arg() {
 # "T<path>" line per candidate target (verb-bound operands + truncating redirects).
 # A "D" with no T lines means: destructive, but target unparseable -> caller ASKs.
 analyze_line() {
-  local line="$1" i n verb start a sub seenrm rp red dur
+  local line="$1" i n verb start a sub seenrm rp red dur force_ask=0
   local destructive=0
   local -a T args nf targets
   mapfile -t T < <(tokenize "$line")
@@ -186,7 +225,13 @@ analyze_line() {
     case "$verb" in
       rm|rmdir|unlink|shred|truncate)
         destructive=1
-        for a in "${args[@]}"; do case "$a" in --) ;; -*) ;; *) targets+=("$a") ;; esac; done ;;
+        # After `--` every word is an operand, even one starting with a dash
+        # (`rm -f -- -results.csv` deletes the file -results.csv).
+        local eo=0
+        for a in "${args[@]}"; do
+          if [ "$eo" -eq 1 ]; then targets+=("$a"); continue; fi
+          case "$a" in --) eo=1 ;; -*) ;; *) targets+=("$a") ;; esac
+        done ;;
       mv)
         destructive=1
         # -t DIR / --target-directory=DIR => EVERY operand is a source.
@@ -212,7 +257,15 @@ analyze_line() {
       dd)
         for a in "${args[@]}"; do case "$a" in of=*) destructive=1; targets+=("${a#of=}") ;; esac; done ;;
       find)
-        local has=0; for a in "${args[@]}"; do [ "$a" = "-delete" ] && has=1; done
+        local has=0 follow=0
+        for a in "${args[@]}"; do
+          case "$a" in -delete) has=1 ;; -L|-follow) follow=1 ;; esac
+        done
+        # -L/-follow deletes THROUGH symlinks, so what it removes can live
+        # anywhere (e.g. the bucket, via a cache link under /mnt/localssd): its
+        # targets are still judged (a protected root still DENIES), and the
+        # command asks at least ("A" line).
+        [ "$has" -eq 1 ] && [ "$follow" -eq 1 ] && force_ask=1
         if [ "$has" -eq 1 ]; then
           destructive=1
           # skip leading traversal options (-H -L -P -Oxx -D flag) then collect
@@ -229,11 +282,37 @@ analyze_line() {
           # -delete present but no start path parsed -> leave targets empty (ASK)
         fi ;;
       rsync)
-        local has=0; for a in "${args[@]}"; do case "$a" in --delete|--delete=*|--delete-*) has=1 ;; esac; done
+        local has=0 follow=0 nr cr
+        for a in "${args[@]}"; do
+          case "$a" in
+            --del|--dele|--delet|--delete*) has=1 ;;  # incl. the --del alias (= --delete-during); not --delay-updates
+            --keep-dirlinks|--copy-links|--copy-dirlinks) follow=1 ;;
+            --*) ;;
+            -*[KLk]*) follow=1 ;;          # -K / -L / -k, alone or bundled (-aK)
+          esac
+        done
+        # Deletes through dir links: targets still judged, and asks at least.
+        [ "$has" -eq 1 ] && [ "$follow" -eq 1 ] && force_ask=1
         if [ "$has" -eq 1 ]; then
           destructive=1
-          nf=(); for a in "${args[@]}"; do case "$a" in -*) ;; *) nf+=("$a") ;; esac; done
+          # The last non-option word is judged as the destination (as before; it
+          # may be a quoted dir literally named `2>&1`). The last word that is not
+          # a redirect is judged too: `> log` / `>log` / `2>&1` (and the file after
+          # a bare `>`) are skipped. A redirect inside a word (`dst2>&1`) is
+          # ambiguous: the word is kept, and the command asks.
+          nf=(); nr=(); local skipnext=0
+          for a in "${args[@]}"; do
+            if [ "$skipnext" -eq 1 ]; then skipnext=0; case "$a" in -*) ;; *) nf+=("$a") ;; esac; continue; fi
+            case "$a" in -*) continue ;; esac
+            nf+=("$a")
+            if [[ "$a" =~ ^[0-9]*\&?(\>|\>\>|\<)$ ]]; then skipnext=1
+            elif [[ "$a" =~ ^[0-9]*\&?[\<\>] ]]; then :
+            elif [[ "$a" == *[\<\>]* ]]; then force_ask=1; nr+=("$a")
+            else nr+=("$a"); fi
+          done
           local cnt=${#nf[@]}; [ "$cnt" -ge 1 ] && targets+=("${nf[$((cnt-1))]}")
+          local cr=${#nr[@]}
+          [ "$cr" -ge 1 ] && [ "${nr[$((cr-1))]}" != "${nf[$((cnt-1))]}" ] && targets+=("${nr[$((cr-1))]}")
         fi ;;
       gsutil)
         sub=""; for a in "${args[@]}"; do case "$a" in -*) ;; *) sub="$a"; break ;; esac; done
@@ -262,6 +341,7 @@ analyze_line() {
   done < <(printf '%s' "$line" | grep -oE "(^|[^>&])>[[:space:]]*['\"]?[^[:space:]'\"|;&<>]+")
 
   if [ "$destructive" -eq 1 ]; then printf 'D\n'; else printf 'S\n'; fi
+  [ "$force_ask" -eq 1 ] && printf 'A\n'
   [ ${#targets[@]} -gt 0 ] && printf 'T%s\n' "${targets[@]}"
   return 0
 }
@@ -314,14 +394,64 @@ if ! command -v realpath >/dev/null 2>&1; then
   exit 0
 fi
 
+lssd_allowlisted() {
+  local c="$cmd" line w verb i LC_ALL=C
+  c="${c//&&/$'\n'}"; c="${c//;/$'\n'}"
+  while IFS= read -r line; do
+    local -a words=()
+    IFS=$' \t' read -r -a words <<< "$line"
+    [ ${#words[@]} -gt 0 ] || continue
+    verb="${words[0]}"
+    case "$verb" in rm|rmdir|unlink|ls|du|df) ;; *) return 1 ;; esac
+    local endopts=0 seenpath=0
+    for ((i=1; i<${#words[@]}; i++)); do
+      w="${words[$i]}"
+      # A redirect must be a whole word of its own: glued forms such as
+      # `job2>&1-rf` are read by bash as a redirect into a file in cwd.
+      case "$w" in '2>/dev/null'|'>/dev/null'|'2>&1') continue ;; esac
+      # Every other word: safe characters only (no quotes, escapes, $, globs,
+      # redirects, pipes, &, CR or non-ASCII bytes).
+      [[ "$w" =~ ^[A-Za-z0-9._/=,:+@%-]+$ ]] || return 1
+      case "$w" in
+        # End of options. After it a dash word is a FILE (e.g. `-results` in
+        # cwd), which the parser does not judge, so only SSD paths may follow.
+        --) [ "$endopts" -eq 0 ] || return 1; endopts=1 ;;
+        # No options after the first path: with POSIXLY_CORRECT set, GNU tools
+        # stop option parsing at the first operand, so a later `-f` is a file.
+        -*) [ "$endopts" -eq 0 ] && [ "$seenpath" -eq 0 ] || return 1
+            [[ "$w" =~ ^--?[A-Za-z][A-Za-z0-9-]*(=[A-Za-z0-9]+)?$ ]] || return 1
+            # rmdir -p / --parents removes empty parents too, up to the SSD
+            # root itself (e.g. if the SSD is unmounted and the dir is empty).
+            if [ "$verb" = rmdir ]; then
+              case "$w" in --parents*|--p|--pa|--par|--pare|--paren|--parent|-p*|-[!-]*p*) return 1 ;; esac
+            fi ;;
+        /mnt/localssd|/mnt/localssd/|/mnt/localssd//*)
+          case "$verb" in rm|rmdir|unlink) return 1 ;; esac
+          [ "$w" = /mnt/localssd ] || [ "$w" = /mnt/localssd/ ] || return 1; seenpath=1 ;;
+        /mnt/localssd/*)
+          case "/$w/" in */./*|*/../*) return 1 ;; esac; seenpath=1 ;;
+        *) return 1 ;;
+      esac
+    done
+  done <<< "$c"
+  return 0
+}
+
 # ---- 3. classify each destructive target -----------------------------------
 worst=silent
+n_lssd=0; n_other=0; force_ask_cmd=0
+# The local-SSD loosenings below apply ONLY to a command the allowlist accepts
+# (lssd_allowlisted: bare rm/rmdir/unlink/ls/du/df, literal /mnt/localssd paths,
+# no cd/env/mv/quotes/...). Everywhere else the gate behaves exactly as before,
+# including asks it used to raise only by accident.
+cmd_allowlisted=0
+lssd_allowlisted && cmd_allowlisted=1
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   flag=""; ops=()
   while IFS= read -r ln; do
     if [ -z "$flag" ]; then flag="$ln"; continue; fi
-    case "$ln" in T*) ops+=("${ln#T}") ;; esac
+    case "$ln" in T*) ops+=("${ln#T}") ;; A) force_ask_cmd=1 ;; esac
   done < <(analyze_line "$line")
 
   if [ "$flag" = "D" ] && [ ${#ops[@]} -eq 0 ]; then
@@ -329,15 +459,57 @@ while IFS= read -r line; do
     [ "$worst" = silent ] && worst=ask
   else
     for t in "${ops[@]}"; do
+      # A whole-word redirect (`rm -rf X 2>/dev/null`) reaches the parser as an
+      # operand. In an allowlisted SSD cleanup it is not a file the command
+      # touches, so don't resolve it against cwd (that made cleanup ask
+      # whenever cwd was on the SSD). Elsewhere it is judged as before.
+      case "$t" in
+        -*)
+          # A dash-named file after `--` (rm -f -- -results.csv). Before the
+          # parser learned `--` this left rm with no target, which asks; keep
+          # asking (the allowlist never admits dash words after `--`).
+          [ "$worst" = silent ] && worst=ask; continue ;;
+        '2>/dev/null'|'>/dev/null'|'2>&1')
+          # A whole-word redirect in an allowlisted command (which has no
+          # quotes, so it cannot be a file name): not a target.
+          [ "$cmd_allowlisted" -eq 1 ] && continue ;;
+      esac
       d="$(classify_target "$t")"
       case "$d" in
         deny) worst=deny; break ;;
         ask)  [ "$worst" = silent ] && worst=ask ;;
+        lssd) n_lssd=$((n_lssd+1)) ;;
+        # Redirect artifacts the parser reads as operands are not targets.
+        # (The allowlist in 3b still requires them to be whole words.)
+        # Exact words only: a path that merely ENDS in /dev/null (e.g. through a
+        # symlinked dir) is a real target.
+        *)    case "$t" in /dev/null|/dev/stdout|/dev/stderr|'2>&1') ;; *) n_other=$((n_other+1)) ;; esac ;;
       esac
     done
   fi
   [ "$worst" = deny ] && break
 done <<< "$simple"
+
+# A delete that follows symlinks asks even when its targets look safe.
+[ "$force_ask_cmd" -eq 1 ] && [ "$worst" = silent ] && worst=ask
+
+# ---- 3b. local-SSD exemption: a whole-command ALLOWLIST --------------------
+# Literal local-SSD targets pass only when the ENTIRE command is plain cleanup
+# the gate can read completely (an allowlist: blocklists of risky verbs and
+# paths were bypassed in review via /bin/mv, /mnt/localssd/../<bucket>, ...):
+#   - simple commands joined only by && ; or newlines, no pipes / & / quotes /
+#     escapes / substitutions; only 2>/dev/null, >/dev/null, 2>&1 redirects;
+#   - each verb is a bare rm rmdir unlink ls du df (no path prefix);
+#   - every other word is a plain option (-rf, --max-depth=1) or an absolute
+#     path under /mnt/localssd made of [A-Za-z0-9._/=,:+@%-] with no . or ..
+#     components, and never the SSD root itself for rm/rmdir/unlink.
+# Such a command has no operand the parser cannot see, so nothing rides along.
+# Anything else asks, exactly as before the exemption existed.
+if [ "$worst" = silent ] && [ "$n_lssd" -gt 0 ]; then
+  if [ "$n_other" -gt 0 ] || [ "$cmd_allowlisted" -ne 1 ]; then
+    worst=ask
+  fi
+fi
 
 # ---- 4. emit the decision --------------------------------------------------
 preview="$(printf '%s' "$cmd" | tr '\n' ' ' | cut -c1-200)"

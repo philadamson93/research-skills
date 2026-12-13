@@ -11,7 +11,10 @@
 set -uo pipefail
 
 HOOKS_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-MNT="$HOOKS_DIR/mnt-delete-gate.sh"
+# MNT_GATE_UNDER_TEST lets you run the suite against a work copy before it goes
+# live (the gate runs straight from this checkout for every session). Keep the
+# copy in hooks/ (e.g. hooks/mnt-delete-gate.wip.sh): it sources lib/ next to it.
+MNT="${MNT_GATE_UNDER_TEST:-$HOOKS_DIR/mnt-delete-gate.sh}"
 PROV="$HOOKS_DIR/provision-gate.sh"
 REINJECT="$HOOKS_DIR/post-compact-reinject.sh"
 PRECOMPACT="$HOOKS_DIR/precompact-wrapup-nudge.sh"
@@ -21,7 +24,7 @@ pass=0; fail=0; fails=()
 # decision <hook> <command-string>  -> echoes "deny", "ask", or "silent"
 decision() {
   local hook="$1" cmd="$2" out
-  out="$(jq -nc --arg c "$cmd" '{tool_name:"Bash",tool_input:{command:$c}}' | "$hook" 2>/dev/null)"
+  out="$(jq -nc --arg c "$cmd" '{tool_name:"Bash",tool_input:{command:$c}}' | "$hook" 2>/dev/null)" || { echo error; return; }
   if   printf '%s' "$out" | grep -q '"permissionDecision":"deny"'; then echo deny
   elif printf '%s' "$out" | grep -q '"permissionDecision":"ask"';  then echo ask
   else echo silent; fi
@@ -40,8 +43,8 @@ expect_bash() {
 # (realpath against the tool's working directory) is exercised.
 expect_cwd() {
   local hook="$1" want="$2" label="$3" cmd="$4" cwdv="$5" out got
-  out="$(jq -nc --arg c "$cmd" --arg w "$cwdv" '{tool_name:"Bash",tool_input:{command:$c},cwd:$w}' | "$hook" 2>/dev/null)"
-  if   printf '%s' "$out" | grep -q '"permissionDecision":"deny"'; then got=deny
+  if ! out="$(jq -nc --arg c "$cmd" --arg w "$cwdv" '{tool_name:"Bash",tool_input:{command:$c},cwd:$w}' | "$hook" 2>/dev/null)"; then got=error
+  elif printf '%s' "$out" | grep -q '"permissionDecision":"deny"'; then got=deny
   elif printf '%s' "$out" | grep -q '"permissionDecision":"ask"';  then got=ask
   else got=silent; fi
   if [ "$got" = "$want" ]; then pass=$((pass+1)); printf '  PASS [%-6s] %s\n' "$got" "$label"
@@ -193,6 +196,175 @@ echo "== mnt-delete-gate: an unapproved tmp segment is NOT a write-zone -> ask =
 # Only the explicitly-listed tmp roots pass. A 'tmp' segment anywhere else on the
 # mount still asks (the first rewrite auto-passed any path with a tmp segment).
 expect_bash "$MNT" ask    "deep .../production/tmp/ delete"  'rm -rf /mnt/su-vista-uscentral1/vistabench/production/tmp/checkpoints'
+
+echo "== mnt-delete-gate: /mnt/localssd is local scratch, not the bucket =="
+expect_bash "$MNT" silent "rm -rf job dirs on local SSD"      'rm -rf /mnt/localssd/torso192_regions /mnt/localssd/torso192_regions_smoke'
+expect_bash "$MNT" ask    "find -delete on local SSD (find not allowlisted)" 'find /mnt/localssd/cache -name "*.pt" -delete'
+expect_bash "$MNT" ask    "redirect onto local SSD (echo/> not allowlisted)" 'echo x > /mnt/localssd/job/marker.txt'
+expect_bash "$MNT" ask    "glob inside a job dir (could follow a link)" 'rm -f /mnt/localssd/job/*.pt'
+expect_bash "$MNT" ask    "glob dir + trailing slash via link" 'rm -rf /mnt/localssd/c3d_cache/*/'
+expect_bash "$MNT" ask    "find on a globbed link dir"        'find /mnt/localssd/c3d_cache/l*/ -delete'
+expect_bash "$MNT" ask    "overwrite through a globbed link"  'echo > /mnt/localssd/c3d_cache/link*'
+expect_bash "$MNT" ask    "truncate a glob"                   'truncate -s0 /mnt/localssd/c3d_cache/*'
+expect_bash "$MNT" ask    "rsync into a globbed dir"          'rsync -a --delete src/ /mnt/localssd/c3d_cache/l*/'
+expect_bash "$MNT" ask    "glob then .. through a link"       'rm -rf /mnt/localssd/l*/../x'
+expect_bash "$MNT" ask    "unset variable empties the SSD"    'rm -rf /mnt/localssd/$JOB_DIR'
+expect_bash "$MNT" ask    "braced variable, quoted"           'rm -rf "/mnt/localssd/${CACHE}/"'
+expect_bash "$MNT" ask    "command substitution"              'rm -rf /mnt/localssd/$(cat dir.txt)'
+expect_bash "$MNT" ask    "backtick substitution"             'rm -rf /mnt/localssd/`cat dir.txt`'
+expect_bash "$MNT" ask    "brace expansion into the bucket"   'rm -rf /mnt/localssd/{x,../su-vista-uscentral1}'
+expect_bash "$MNT" ask    "brace expansion to the SSD root"   'rm -rf /mnt/localssd/{x,}'
+expect_cwd  "$MNT" ask    "cd into bucket, relative rm (cwd on SSD)" 'cd /mnt/su-vista-uscentral1/chaudhari_lab && rm -rf results' '/mnt/localssd/job'
+expect_cwd  "$MNT" ask    "pushd then relative rm (cwd on SSD)" 'pushd /mnt/su-vista-uscentral1/x && rm -rf results' '/mnt/localssd/job'
+expect_cwd  "$MNT" ask    "absolute SSD path after a cd (cd excluded)"      'cd /tmp && rm -rf /mnt/localssd/job/old' '/mnt/localssd/job'
+expect_bash "$MNT" ask    "rsync -a --delete into local SSD (rsync excluded)"  'rsync -a --delete src/ /mnt/localssd/job/'
+expect_cwd  "$MNT" ask    "relative rm, CWD on local SSD (only absolute passes)" 'rm -rf old' '/mnt/localssd/job'
+expect_bash "$MNT" ask    "unbalanced quote + SSD glob (no self-expansion)" 'rm -rf /mnt/localssd/* "x\"y"'
+expect_cwd  "$MNT" ask    "env -C into bucket, relative rm"   'env -C /mnt/su-vista-uscentral1/chaudhari_lab rm -rf results' '/mnt/localssd/job'
+expect_cwd  "$MNT" ask    "env --chdir= into bucket"          'env --chdir=/mnt/su-vista-uscentral1/chaudhari_lab rm -rf results' '/mnt/localssd/job'
+expect_cwd  "$MNT" ask    "sudo -D into bucket"               'sudo -D /mnt/su-vista-uscentral1/chaudhari_lab rm -rf results' '/mnt/localssd/job'
+expect_cwd  "$MNT" ask    "popd then relative rm"             'popd && rm -rf results' '/mnt/localssd/job'
+expect_cwd  "$MNT" ask    "~- (OLDPWD) target"                'rm -rf ~-/results' '/mnt/localssd/job'
+expect_cwd  "$MNT" ask    "bare ~ target"                     'rm -rf ~' '/mnt/localssd/job'
+# The exemption is whole-command: an SSD operand must not let another operand ride along.
+expect_bash "$MNT" ask    "mv SSD file over a bucket file"    'mv /mnt/localssd/job/results.csv /mnt/su-vista-uscentral1/chaudhari_lab/phil/results.csv'
+expect_bash "$MNT" ask    "mv -t bucket dir from SSD"         'mv -t /mnt/su-vista-uscentral1/chaudhari_lab/phil /mnt/localssd/job/results.csv'
+expect_bash "$MNT" ask    "mv SSD file to an off-mount path"  'mv /mnt/localssd/job/out ~/link_to_bucket/'
+expect_bash "$MNT" ask    "rsync dest hidden by trailing --log-file" 'rsync -a --delete /mnt/localssd/empty/ /mnt/su-vista-uscentral1/chaudhari_lab/phil/ --log-file /mnt/localssd/sync.log'
+expect_bash "$MNT" ask    "rsync empties SSD, trailing option" 'rsync -a --delete /mnt/localssd/empty/ /mnt/localssd/ --log-file /mnt/localssd/sync.log'
+expect_bash "$MNT" ask    "xargs appends a bucket path"       'echo /mnt/su-vista-uscentral1/chaudhari_lab/phil | xargs rm -rf /mnt/localssd/job/old'
+expect_bash "$MNT" ask    "xargs -I% replacement"             'cat dirs.txt | xargs -I% rm -rf /mnt/localssd/%'
+expect_bash "$MNT" ask    "link made mid-command, then rm"    'ln -s /mnt/su-vista-uscentral1/chaudhari_lab /mnt/localssd/lnk && rm -rf /mnt/localssd/lnk/phil'
+expect_bash "$MNT" ask    "extglob negation"                  'rm -rf /mnt/localssd/!(keep)'
+expect_bash "$MNT" ask    "shopt extglob then delete"         $'shopt -s extglob\nrm -rf /mnt/localssd/job/old'
+expect_bash "$MNT" ask    "cp to bucket alongside SSD rm"     'cp /mnt/localssd/x /mnt/su-vista-uscentral1/chaudhari_lab/phil/x && rm /mnt/localssd/x'
+expect_bash "$MNT" ask    ">| clobber into bucket alongside SSD rm" 'rm -rf /mnt/localssd/x >| /mnt/su-vista-uscentral1/chaudhari_lab/phil/y'
+expect_bash "$MNT" ask    "SSD rm plus an off-mount rm"       'rm -rf /mnt/localssd/x ./build'
+expect_bash "$MNT" ask    "dd onto SSD (dd excluded)"         'dd if=/dev/zero of=/mnt/localssd/x'
+expect_bash "$MNT" ask    "sudo wrapper"                      'sudo rm -rf /mnt/localssd/x'
+expect_bash "$MNT" silent "SSD rm with 2>/dev/null"           'rm -rf /mnt/localssd/job/old 2>/dev/null'
+expect_cwd  "$MNT" silent "SSD rm 2>/dev/null, cwd on the SSD" 'rm -rf /mnt/localssd/job 2>/dev/null' '/mnt/localssd'
+expect_cwd  "$MNT" silent "SSD rm >/dev/null, cwd in bucket"  'rm -rf /mnt/localssd/job >/dev/null' '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_cwd  "$MNT" silent "SSD rm 2>&1, cwd on the SSD"       'rm -rf /mnt/localssd/job 2>&1' '/mnt/localssd/job2'
+expect_bash "$MNT" silent "literal SSD path with + and @"     'rm -rf /mnt/localssd/run+retry /mnt/localssd/user@host'
+expect_bash "$MNT" ask    "mkdir is not allowlisted"          'mkdir -p /mnt/localssd/link/x && rm -rf /mnt/localssd/job'
+# The fallback expands globs against the real filesystem, so this needs the bucket mounted.
+if [ -d /mnt/su-vista-uscentral1 ]; then
+  expect_bash "$MNT" deny "fallback still expands /m* to a bucket root" "rm -rf /m*/su-vista-uscentral1 \$'it\\'s'"
+else
+  echo "  SKIP (bucket not mounted) fallback glob-expansion test"
+fi
+expect_cwd  "$MNT" silent "redirect word before ; (cwd on SSD)" 'rm -rf /mnt/localssd/job 2>/dev/null; ls /mnt/localssd' '/mnt/localssd'
+expect_cwd  "$MNT" silent "redirect word with a tab (cwd on SSD)" $'rm -rf /mnt/localssd/job\t2>/dev/null' '/mnt/localssd'
+expect_bash "$MNT" silent "rm -rf -- literal SSD path"        'rm -rf -- /mnt/localssd/job'
+expect_cwd  "$MNT" ask    "dash-named file after -- (cwd in bucket)" 'rm -rf -- /mnt/localssd/x -results' '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_cwd  "$MNT" ask    "-- then an option-looking file"    'rm -rf /mnt/localssd/x -- --checkpoints' '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_bash "$MNT" ask    "rmdir -p is not allowlisted"       'rmdir -p /mnt/localssd/job/sub'
+expect_bash "$MNT" ask    "rmdir --parents is not allowlisted" 'rmdir --parents /mnt/localssd/job/sub'
+expect_bash "$MNT" silent "plain rmdir of a literal SSD dir"  'rmdir /mnt/localssd/job/sub'
+expect_bash "$MNT" ask    "rsync --del alias into the bucket" 'rsync -a --del src/ /mnt/su-vista-uscentral1/chaudhari_lab/phil/x/'
+expect_bash "$MNT" ask    "rsync --del + --keep-dirlinks on SSD" 'rsync -a --del --keep-dirlinks src/ /mnt/localssd/job/'
+expect_cwd  "$MNT" ask    "rsync -K --delete OFF the mount asks (follow rule alone)" 'rsync -aK --delete src/ ./dst/' '/tmp'
+expect_cwd  "$MNT" silent "rsync --delete off the mount, no follow" 'rsync -a --delete src/ ./dst/' '/tmp'
+expect_cwd  "$MNT" deny   "rsync --del to bucket root, trailing 2>&1" 'rsync -a --del src/ /mnt/su-vista-uscentral1/ 2>&1' '/tmp'
+expect_cwd  "$MNT" deny   "rsync --delete to bucket root, 2>/dev/null" 'rsync -a --delete src/ /mnt/su-vista-uscentral1 2>/dev/null' '/tmp'
+expect_cwd  "$MNT" deny   "rsync -K --delete to bucket root, 2>&1" 'rsync -aK --delete src/ /mnt/su-vista-uscentral1/ 2>&1' '/tmp'
+expect_cwd  "$MNT" ask    "rsync --delete, redirect glued to dest" 'rsync -a --delete src/ /mnt/su-vista-uscentral1/chaudhari_lab/phil/x/2>&1' '/tmp'
+expect_cwd  "$MNT" silent "rsync --delete off mount, 2>&1 (control)" 'rsync -a --delete src/ ./dst/ 2>&1' '/tmp'
+expect_cwd  "$MNT" ask    "rsync --delete into a dir NAMED 2>&1 in the bucket" "rsync -a --delete /tmp/src/ '2>&1'" '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_cwd  "$MNT" ask    "backup FROM bucket root, redirect glued to local dest" 'rsync -a --delete /mnt/su-vista-uscentral1/ /tmp/backup/2>&1' '/tmp'
+expect_cwd  "$MNT" deny   "rsync --delete to bucket root, > /tmp/log"   'rsync -a --delete src/ /mnt/su-vista-uscentral1 > /tmp/log' '/tmp'
+expect_cwd  "$MNT" deny   "rsync --delete to bucket root, >/tmp/log"    'rsync -a --delete src/ /mnt/su-vista-uscentral1 >/tmp/log' '/tmp'
+expect_cwd  "$MNT" deny   "rsync --delete to bucket root, >> log 2>&1"  'rsync -a --delete src/ /mnt/su-vista-uscentral1 >> /tmp/log 2>&1' '/tmp'
+expect_cwd  "$MNT" silent "rsync --delete off mount, > /tmp/log (control)" 'rsync -a --delete src/ ./dst/ > /tmp/log' '/tmp'
+expect_bash "$MNT" silent "rmdir --ignore-fail-on-non-empty on the SSD" 'rmdir --ignore-fail-on-non-empty /mnt/localssd/job/sub'
+expect_bash "$MNT" ask    "rmdir -vp (bundled -p) still asks"            'rmdir -vp /mnt/localssd/job/sub'
+expect_bash "$MNT" silent "rsync --delay-updates is not a delete" 'rsync -a --delay-updates --ignore-existing src/ /mnt/su-vista-uscentral1/'
+expect_cwd  "$MNT" ask    "rsync --delete with trailing 2>/dev/null, cwd in bucket" 'rsync -a --delete src/ results 2>/dev/null' '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_cwd  "$MNT" ask    "rm -- -dashfile 2>/dev/null, cwd in bucket" 'rm -f -- -results.csv 2>/dev/null' '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_cwd  "$MNT" ask    "rm -- -dashfile, cwd in bucket (old gap)" 'rm -f -- -results.csv' '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_cwd  "$MNT" ask    "rm -- -dashfile off the mount (as HEAD: asks)" 'rm -f -- -build.log' '/tmp'
+expect_cwd  "$MNT" ask    "env -C/<bucket> attached, rm -- -dashfile" 'env -C/mnt/su-vista-uscentral1/project rm -f -- -results.csv' '/tmp'
+expect_cwd  "$MNT" ask    "redirect word, no SSD path, mv into cwd (bucket)" 'rm -f /tmp/obsolete 2>/dev/null && mv /tmp/replacement results.csv' '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_cwd  "$MNT" ask    "cd into bucket, rm -- -dashfile"   'cd /mnt/su-vista-uscentral1/chaudhari_lab/phil && rm -f -- -results.csv' '/tmp'
+expect_cwd  "$MNT" ask    "cd into bucket, rm ../x 2>/dev/null (cwd /mnt)" 'cd /mnt/su-vista-uscentral1/chaudhari_lab && rm -f ../results.csv 2>/dev/null' '/mnt'
+expect_cwd  "$MNT" silent "cd off mount, plain rm stays silent" 'cd /tmp/build && rm -rf out' '/tmp'
+expect_cwd  "$MNT" ask    "quoted file named 2>&1 is a real target" "rm -rf '2>&1' && ls 2>&1" '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+# Review 4 bypasses of a blocklist (path-prefixed verbs, /mnt/localssd/.. hiding a bucket path,
+# unparsed relative deletes with cwd in the bucket). The exemption is now an allowlist.
+expect_bash "$MNT" ask    "/bin/ln link mid-command then rm"  '/bin/ln -s ../su-vista-uscentral1/chaudhari_lab /mnt/localssd/lnk && rm -rf /mnt/localssd/lnk/phil'
+expect_bash "$MNT" ask    "/usr/bin/rsync trailing option"    '/usr/bin/rsync -a --delete /mnt/localssd/empty/ /mnt/localssd/../su-vista-uscentral1/chaudhari_lab/phil/ --log-file /mnt/localssd/sync.log'
+expect_bash "$MNT" ask    "/bin/mv into bucket via SSD/.."    '/bin/mv /mnt/localssd/job/results.csv /mnt/localssd/../su-vista-uscentral1/chaudhari_lab/phil/results.csv'
+expect_bash "$MNT" ask    "/bin/bash -c alongside SSD rm"     "/bin/bash -c 'rm -rf /mnt/localssd/../su-vista-uscentral1/chaudhari_lab/phil' ; rm /mnt/localssd/job/x"
+expect_bash "$MNT" ask    "tee via SSD/.. into bucket"        'rm -f /mnt/localssd/job/x; echo | /usr/bin/tee /mnt/localssd/../su-vista-uscentral1/chaudhari_lab/phil/results.csv'
+expect_bash "$MNT" ask    "sed -i via SSD/.. into bucket"     'rm -f /mnt/localssd/job/x; sed -i d /mnt/localssd/../su-vista-uscentral1/chaudhari_lab/phil/results.csv'
+expect_cwd  "$MNT" ask    "python rmtree, cwd in bucket"      "rm -f /mnt/localssd/job/x; python3 -c 'import shutil; shutil.rmtree(\"results\")'" '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_cwd  "$MNT" ask    "find -exec rm, cwd in bucket"      'rm -f /mnt/localssd/job/x; find . -name results -exec rm -rf {} +' '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_bash "$MNT" ask    "escaped verb"                      'rm -f /mnt/localssd/job/x; m\v /mnt/localssd/a /tmp/b'
+expect_bash "$MNT" ask    "SSD path with a . component"       'rm -rf /mnt/localssd/./job'
+expect_bash "$MNT" silent "overnight shape: ls/du then rm"    'ls -la /mnt/localssd/ && du -sh /mnt/localssd/torso192_regions /mnt/localssd/torso192_regions_smoke; rm -rf /mnt/localssd/torso192_regions /mnt/localssd/torso192_regions_smoke'
+# Review 5: redirects only as whole words; link-following deletes keep their DENY.
+expect_cwd  "$MNT" ask    "glued 2>&1 writes a file in cwd"   'rm -rf /mnt/localssd/job2>&1-rf' '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_cwd  "$MNT" ask    "glued 2>&1 after ls"               'ls /mnt/localssd/job2>&1-results && rm -rf /mnt/localssd/job' '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_cwd  "$MNT" ask    "glued 2>&1 on the verb"            'du2>&1-a /mnt/localssd/x; rm /mnt/localssd/y' '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_bash "$MNT" ask    "glued >/dev/null suffix"           'rm -rf /mnt/localssd/job>/dev/nullX'
+expect_bash "$MNT" silent "whole-word 2>&1 is fine"           'rm -rf /mnt/localssd/job 2>&1'
+# Commit review (Codex): under POSIXLY_CORRECT a dash word after the first path is a
+# file in cwd, so options must come before every path.
+expect_cwd  "$MNT" ask    "option after an SSD path (POSIXLY_CORRECT)" 'rm -r /mnt/localssd/job -f' '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_cwd  "$MNT" ask    "option after an SSD path, second command"   'ls /mnt/localssd; rm /mnt/localssd/a -rf' '/mnt/su-vista-uscentral1/chaudhari_lab/phil'
+expect_bash "$MNT" silent "options first, several SSD paths (control)" 'rm -rf /mnt/localssd/a /mnt/localssd/b'
+expect_bash "$MNT" silent "ls with options then an SSD path (control)" 'ls -la /mnt/localssd/job'
+expect_bash "$MNT" deny   "find -L on a bucket root still denies" 'find -L /mnt/su-vista-uscentral1 -delete'
+expect_bash "$MNT" deny   "find -follow on /mnt still denies" 'find /mnt -follow -delete'
+expect_bash "$MNT" deny   "rsync -aL --delete bucket root denies" 'rsync -aL --delete src/ /mnt/su-vista-uscentral1/'
+expect_bash "$MNT" deny   "rsync --copy-links --delete /mnt denies" 'rsync -a --copy-links --delete src/ /mnt/'
+expect_bash "$MNT" silent "two literal SSD dirs + ls"          'rm -rf /mnt/localssd/a /mnt/localssd/b && ls /mnt/localssd'
+expect_bash "$MNT" ask    "wipe the whole local SSD"          'rm -rf /mnt/localssd'
+expect_bash "$MNT" ask    "wipe local SSD, trailing slash"    'rm -rf /mnt/localssd/'
+expect_bash "$MNT" ask    "empty local SSD via top-level glob" 'rm -rf /mnt/localssd/*'
+expect_bash "$MNT" ask    "empty local SSD via dotfile glob"  'rm -rf /mnt/localssd/.??*'
+expect_bash "$MNT" ask    "dot-dot from local SSD into bucket" 'rm -rf /mnt/localssd/../su-vista-uscentral1/chaudhari_lab/phil/__gate_test_absent__'
+expect_bash "$MNT" ask    "glob + dot-dot into bucket"        'rm -rf /mnt/localssd/*/../../su-vista-uscentral1/chaudhari_lab/phil/x'
+expect_bash "$MNT" ask    "look-alike sibling is not localssd" 'rm -rf /mnt/localssd2/x'
+expect_bash "$MNT" ask    "glob matching localssd and bucket" 'rm -rf /mnt/*/*/*'
+expect_bash "$MNT" ask    "mixed: local SSD and bucket target" 'rm -rf /mnt/localssd/x /mnt/su-vista-uscentral1/chaudhari_lab/phil/reports/y'
+lsd="$(mktemp -d)"; ln -s /mnt/su-vista-uscentral1/chaudhari_lab/phil/__gate_test_absent__ "$lsd/cache_link"
+expect_cwd  "$MNT" ask    "symlink resolving into the bucket" 'rm -rf cache_link' "$lsd"
+rm -rf "$lsd"
+# Same, with a REAL link under /mnt/localssd and an absolute operand (the shape the
+# exemption would pass if it stopped resolving links). Only where the SSD exists.
+if [ -d /mnt/localssd ] && [ -w /mnt/localssd ]; then
+  lsd2="$(mktemp -d -p /mnt/localssd gate-test.XXXXXX)" && [ -n "$lsd2" ] || { echo "FATAL: mktemp on /mnt/localssd failed"; exit 1; }
+  ln -s /mnt/su-vista-uscentral1/chaudhari_lab/phil/__gate_test_absent__ "$lsd2/cache_link"
+  expect_bash "$MNT" ask  "absolute SSD path that is a link into the bucket" "rm -rf $lsd2/cache_link"
+  expect_bash "$MNT" ask  "path through an SSD link into the bucket"         "rm -rf $lsd2/cache_link/sub"
+  # A link that LIVES off the SSD (reached through an SSD dir link) and points
+  # back to the SSD: fully resolved it is on the SSD, but unlink removes the
+  # off-SSD link. A temp dir stands in for the bucket.
+  away="$(mktemp -d)" && [ -n "$away" ] || { echo "FATAL: mktemp failed"; exit 1; }
+  mkdir "$lsd2/target"
+  ln -s "$away" "$lsd2/dirlink"; ln -s "$lsd2/target" "$away/back"
+  expect_bash "$MNT" ask    "unlink a link that lives off the SSD, points back" "unlink $lsd2/dirlink/back"
+  expect_bash "$MNT" silent "plain literal SSD dir (control)"                   "rm -rf $lsd2/target"
+  # A path that only ENDS in /dev/null (through the off-SSD dir link) is a real
+  # target, not a redirect artifact.
+  mkdir "$away/dev"; ln -s /dev/null "$away/dev/null"
+  expect_bash "$MNT" ask    "unlink .../dev/null through an SSD dir link"      "unlink $lsd2/dirlink/dev/null; rm -rf $lsd2/target"
+  rm -f "$away/dev/null"; rmdir "$away/dev"
+  rm -f "$away/back" "$lsd2/dirlink"; rmdir "$away" "$lsd2/target"
+  rm -f "$lsd2/cache_link"; rmdir "$lsd2"
+else
+  echo "  SKIP (no writable /mnt/localssd) real SSD symlink tests"
+fi
+
+echo "== mnt-delete-gate: deletes that follow symlinks ask (they can reach the bucket) =="
+expect_bash "$MNT" ask    "find -L ... -delete on local SSD"  'find -L /mnt/localssd/job -delete'
+expect_bash "$MNT" ask    "find -follow ... -delete"          'find /mnt/localssd/job -follow -delete'
+expect_bash "$MNT" ask    "find -L ... -delete off the mount" 'find -L ./build -delete'
+expect_bash "$MNT" ask    "rsync -aK --delete into local SSD" 'rsync -aK --delete src/ /mnt/localssd/job/'
+expect_bash "$MNT" ask    "rsync --keep-dirlinks --delete"    'rsync -a --keep-dirlinks --delete src/ /mnt/localssd/job/'
+expect_bash "$MNT" silent "find -L without -delete"           'find -L /mnt/localssd/job -name x'
 
 echo "== mnt-delete-gate: relative target resolved against the event's .cwd =="
 expect_cwd  "$MNT" ask    "relative rm, CWD on mount outside a zone" 'rm -rf results' '/mnt/su-vista-uscentral1/chaudhari_lab/phil/reports'
